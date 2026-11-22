@@ -1,0 +1,72 @@
+export global Theme {
+    in-out property <bool> dark-mode: true;
+    in-out property <int> accent-index: 0;
+    in-out property <int> font-scale-index: 1; // 0 = Compact, 1 = Default, 2 = Large
+
+    out property <color> bg: dark-mode ? #12121A : #F4F6FB;
+    out property <color> surface: dark-mode ? #1B1B26 : #FFFFFF;
+    out property <color> surface-alt: dark-mode ? #242434 : #E9ECF5;
+    out property <color> border: dark-mode ? #313147 : #CDD3E4;
+    out property <color> nav-bg: dark-mode ? #161621 : #FFFFFF;
+
+    out property <color> text-primary: dark-mode ? #F2F2FA : #121420;
+    out property <color> text-secondary: dark-mode ? #B4B4CC : #454962;
+    out property <color> text-muted: dark-mode ? #9191AD : #5B5F7A;
+
+    out property <color> accent:
+        accent-index == 1 ? #3B82F6 :
+        accent-index == 2 ? #10B981 :
+        accent-index == 3 ? #F59E0B :
+        accent-index == 4 ? #EC4899 :
+        accent-index == 5 ? #06B6D4 :
+        #9B7EDE; // Obsidian Violet default
+
+    // High-contrast accent text color for use on surface / surface-alt / accent-soft
+    out property <color> accent-text:
+        accent-index == 1 ? (dark-mode ? #60A5FA : #1D4ED8) :
+        accent-index == 2 ? (dark-mode ? #34D399 : #047857) :
+        accent-index == 3 ? (dark-mode ? #FBBF24 : #92400E) :
+        accent-index == 4 ? (dark-mode ? #F472B6 : #BE185D) :
+        accent-index == 5 ? (dark-mode ? #22D3EE : #0E7490) :
+        (dark-mode ? #B69DF2 : #5B3CC4);
+
+    out property <color> accent-soft:
+        accent-index == 1 ? (dark-mode ? #1A2B48 : #D3E4FF) :
+        accent-index == 2 ? (dark-mode ? #123329 : #C8F7E0) :
+        accent-index == 3 ? (dark-mode ? #382812 : #FDE3A2) :
+        accent-index == 4 ? (dark-mode ? #3B192D : #FAD2E6) :
+        accent-index == 5 ? (dark-mode ? #11303B : #C3F2FC) :
+        (dark-mode ? #2B2246 : #E3D7FF);
+
+    // WCAG AA compliant foreground color on top of `accent`
+    out property <color> on-accent:
+        accent-index == 1 ? #FFFFFF : #0F111A;
+
+    // Semantic status colors (WCAG AA compliant in dark & light mode)
+    out property <color> danger: dark-mode ? #F87171 : #DC2626;
+    out property <color> danger-soft: dark-mode ? #3B1821 : #FEE2E2;
+    out property <color> on-danger: dark-mode ? #0F111A : #FFFFFF;
+
+    out property <color> warning: dark-mode ? #FBBF24 : #B45309;
+    out property <color> warning-soft: dark-mode ? #382812 : #FEF3C7;
+    out property <color> on-warning: dark-mode ? #0F111A : #FFFFFF;
+
+    out property <color> success: dark-mode ? #34D399 : #047857;
+    out property <color> success-soft: dark-mode ? #123329 : #D1FAE5;
+    out property <color> on-success: dark-mode ? #0F111A : #FFFFFF;
+
+    // Consistent font & control scaling
+    out property <float> font-scale-factor: font-scale-index == 0 ? 0.90 : font-scale-index == 2 ? 1.18 : 1.0;
+
+    out property <length> fs-title: font-scale-index == 0 ? 20px : font-scale-index == 2 ? 26px : 22px;
+    out property <length> fs-heading: font-scale-index == 0 ? 15px : font-scale-index == 2 ? 19px : 16px;
+    out property <length> fs-body: font-scale-index == 0 ? 13px : font-scale-index == 2 ? 16px : 14px;
+    out property <length> fs-small: font-scale-index == 0 ? 11px : font-scale-index == 2 ? 14px : 12px;
+    out property <length> fs-caption: font-scale-index == 0 ? 10px : font-scale-index == 2 ? 13px : 11px;
+    out property <length> fs-badge: font-scale-index == 0 ? 10px : font-scale-index == 2 ? 12px : 10.5px;
+    out property <length> fs-icon: font-scale-index == 0 ? 15px : font-scale-index == 2 ? 19px : 16px;
+
+    out property <length> touch-min: 48px;
+    out property <length> chip-height: font-scale-index == 2 ? 38px : 34px;
+    out property <length> pill-height: font-scale-index == 2 ? 42px : 38px;
+}

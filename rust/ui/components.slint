@@ -1,0 +1,750 @@
+import { Theme } from "theme.slint";
+
+export component TagChip inherits Rectangle {
+    in property <string> label;
+    in property <color> dot-color: Theme.accent;
+    in property <bool> active: false;
+    in property <bool> show-dot: true;
+    in property <bool> enabled: true;
+    in property <string> a11y-label: label;
+    callback clicked();
+
+    height: Theme.touch-min;
+    min-width: Theme.touch-min;
+    preferred-width: max(Theme.touch-min, chip-row.preferred-width);
+    background: transparent;
+
+    accessible-role: button;
+    accessible-label: root.a11y-label;
+    accessible-enabled: root.enabled;
+    accessible-checkable: true;
+    accessible-checked: root.active;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.clicked();
+        }
+    }
+
+    pill := Rectangle {
+        x: 0px;
+        y: (parent.height - self.height) / 2;
+        width: parent.width;
+        height: Theme.chip-height;
+        border-radius: self.height / 2;
+        clip: true;
+        opacity: root.enabled ? 1.0 : 0.45;
+        background: !root.enabled ? Theme.surface-alt
+            : ta.pressed ? (active ? Theme.accent-soft.darker(0.12) : Theme.border)
+            : (active ? Theme.accent-soft : Theme.surface-alt);
+        border-width: active ? 1.5px : 0px;
+        border-color: active ? Theme.accent : transparent;
+
+        animate background { duration: 100ms; }
+
+        chip-row := HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            spacing: 6px;
+            alignment: center;
+
+            if show-dot: Rectangle {
+                width: 8px;
+                height: 8px;
+                border-radius: 4px;
+                background: dot-color;
+                y: (parent.height - self.height) / 2;
+            }
+
+            Text {
+                text: label;
+                color: !root.enabled ? Theme.text-muted : (active ? Theme.accent-text : Theme.text-secondary);
+                font-size: Theme.fs-small;
+                font-weight: active ? 700 : 500;
+                vertical-alignment: center;
+                min-width: 0px;
+                overflow: elide;
+                accessible-role: none;
+            }
+        }
+    }
+
+    ta := TouchArea {
+        width: 100%;
+        height: 100%;
+        enabled <=> root.enabled;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component ActionPill inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    in property <bool> enabled: true;
+    in property <string> a11y-label: label;
+    callback clicked();
+
+    property <color> base-bg: danger ? Theme.danger-soft : (primary ? Theme.accent : Theme.surface-alt);
+
+    height: Theme.touch-min;
+    min-width: Theme.touch-min;
+    preferred-width: max(Theme.touch-min, pill-row.preferred-width);
+    background: transparent;
+
+    accessible-role: button;
+    accessible-label: root.a11y-label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.clicked();
+        }
+    }
+
+    pill := Rectangle {
+        x: 0px;
+        y: (parent.height - self.height) / 2;
+        width: parent.width;
+        height: Theme.pill-height;
+        border-radius: self.height / 2;
+        clip: true;
+        opacity: root.enabled ? 1.0 : 0.45;
+        background: !root.enabled ? Theme.surface-alt
+            : ta.pressed ? base-bg.darker(0.15)
+            : base-bg;
+        border-width: danger ? 1px : 0px;
+        border-color: danger ? Theme.danger.with-alpha(0.4) : transparent;
+
+        animate background { duration: 100ms; }
+
+        pill-row := HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 14px;
+            alignment: center;
+
+            Text {
+                text: label;
+                color: !root.enabled ? Theme.text-muted
+                    : danger ? Theme.danger
+                    : (primary ? Theme.on-accent : Theme.text-primary);
+                font-size: Theme.fs-small;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                min-width: 0px;
+                overflow: elide;
+                accessible-role: none;
+            }
+        }
+    }
+
+    ta := TouchArea {
+        width: 100%;
+        height: 100%;
+        enabled <=> root.enabled;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component IconActionButton inherits Rectangle {
+    in property <string> icon-text;
+    in property <string> a11y-label;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    in property <bool> active: false;
+    in property <bool> enabled: true;
+    in property <length> visual-size: 38px;
+    in property <color> surface-bg: transparent;
+    callback clicked();
+
+    width: Theme.touch-min;
+    height: Theme.touch-min;
+    background: transparent;
+
+    accessible-role: button;
+    accessible-label: root.a11y-label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.clicked();
+        }
+    }
+
+    circle := Rectangle {
+        width: visual-size;
+        height: visual-size;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: self.width / 2;
+        opacity: root.enabled ? 1.0 : 0.4;
+        background: !root.enabled ? surface-bg
+            : ta.pressed ? (danger ? Theme.danger-soft : primary ? Theme.accent.darker(0.15) : Theme.border)
+            : (primary ? Theme.accent : active ? Theme.accent-soft : danger ? Theme.danger-soft.with-alpha(0.5) : surface-bg);
+
+        animate background { duration: 100ms; }
+
+        Text {
+            text: icon-text;
+            color: !root.enabled ? Theme.text-muted
+                : danger ? Theme.danger
+                : primary ? Theme.on-accent
+                : active ? Theme.accent-text
+                : Theme.text-secondary;
+            font-size: Theme.fs-icon;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+
+    ta := TouchArea {
+        width: 100%;
+        height: 100%;
+        enabled <=> root.enabled;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component NavTabButton inherits Rectangle {
+    in property <string> label;
+    in property <string> icon-text;
+    in property <bool> active: false;
+    in property <int> badge-count: 0;
+    in property <string> a11y-label: label;
+    callback clicked();
+
+    min-height: 60px;
+    background: transparent;
+
+    accessible-role: tab;
+    accessible-label: badge-count > 0 ? (root.a11y-label + " (" + badge-count + ")") : root.a11y-label;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.active;
+    accessible-action-default => { root.clicked(); }
+
+    VerticalLayout {
+        width: 100%;
+        height: 100%;
+        alignment: center;
+        spacing: 4px;
+        padding-top: 6px;
+        padding-bottom: 6px;
+
+        // Centered icon pill (Material 3 style)
+        HorizontalLayout {
+            alignment: center;
+
+            Rectangle {
+                width: 56px;
+                height: 30px;
+                border-radius: 15px;
+                background: active ? Theme.accent-soft : (ta.pressed ? Theme.surface-alt : transparent);
+
+                animate background { duration: 100ms; }
+
+                Text {
+                    text: icon-text;
+                    color: active ? Theme.accent-text : Theme.text-muted;
+                    font-size: Theme.fs-icon;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+
+                if badge-count > 0: Rectangle {
+                    min-width: 20px;
+                    height: max(18px, badge-txt.preferred-height + 4px);
+                    x: parent.width - self.width + 6px;
+                    y: -4px;
+                    border-radius: self.height / 2;
+                    background: Theme.accent;
+
+                    HorizontalLayout {
+                        padding-left: 5px;
+                        padding-right: 5px;
+                        alignment: center;
+
+                        badge-txt := Text {
+                            text: badge-count > 99 ? "99+" : badge-count;
+                            color: Theme.on-accent;
+                            font-size: Theme.fs-badge;
+                            font-weight: 800;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            accessible-role: none;
+                        }
+                    }
+                }
+            }
+        }
+
+        Text {
+            text: label;
+            color: active ? Theme.accent-text : Theme.text-muted;
+            font-size: Theme.fs-caption;
+            font-weight: active ? 700 : 500;
+            horizontal-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+    }
+
+    ta := TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component SectionHeader inherits HorizontalLayout {
+    in property <string> title;
+    in property <int> count: -1;
+
+    padding-top: 4px;
+    padding-bottom: 2px;
+    padding-left: 4px;
+    spacing: 6px;
+    alignment: start;
+
+    Text {
+        text: title;
+        color: Theme.text-muted;
+        font-size: Theme.fs-caption;
+        font-weight: 700;
+        letter-spacing: 0.6px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    if count >= 0: Rectangle {
+        height: max(18px, count-txt.preferred-height + 4px);
+        min-width: 22px;
+        border-radius: self.height / 2;
+        background: Theme.surface-alt;
+
+        HorizontalLayout {
+            padding-left: 6px;
+            padding-right: 6px;
+            alignment: center;
+            count-txt := Text {
+                text: count;
+                color: Theme.text-secondary;
+                font-size: Theme.fs-badge;
+                font-weight: 700;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
+    }
+}
+
+export component SwatchCircle inherits Rectangle {
+    in property <color> swatch-color;
+    in property <bool> selected: false;
+    in property <bool> enabled: true;
+    in property <color> check-color: #0F111A;
+    in property <string> a11y-label: "Accent color";
+    callback clicked();
+
+    width: Theme.touch-min;
+    height: Theme.touch-min;
+    background: transparent;
+
+    accessible-role: button;
+    accessible-label: root.a11y-label;
+    accessible-enabled: root.enabled;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.clicked();
+        }
+    }
+
+    swatch := Rectangle {
+        width: 34px;
+        height: 34px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 17px;
+        background: swatch-color;
+        border-width: selected ? 2.5px : (ta.pressed ? 2px : 0px);
+        border-color: Theme.text-primary;
+        opacity: root.enabled ? (ta.pressed ? 0.85 : 1.0) : 0.45;
+
+        if selected: Text {
+            text: "✓";
+            color: check-color;
+            font-size: Theme.fs-body;
+            font-weight: 800;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+
+    ta := TouchArea {
+        width: 100%;
+        height: 100%;
+        enabled <=> root.enabled;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component StyledInput inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder: "";
+    in property <string> a11y-label: placeholder;
+    in property <string> leading-icon: "";
+    in property <bool> show-clear: true;
+    in property <bool> enabled: true;
+    in property <bool> is-password: false;
+    in property <bool> allow-toggle-password: false;
+    in property <string> clear-a11y-label: "Clear";
+    in property <string> toggle-pw-a11y-label: "Toggle password visibility";
+    in property <color> bg-color: Theme.surface-alt;
+    in property <length> corner-radius: 24px;
+    in property <length> input-font-size: Theme.fs-body;
+    in property <int> input-font-weight: 400;
+    out property <bool> has-focus <=> ti.has-focus;
+    property <bool> show-pw: false;
+
+    callback edited(string);
+    callback accepted(string);
+    callback cleared();
+    callback focus-changed(bool);
+
+    public function focus-input() {
+        ti.focus();
+    }
+
+    min-height: Theme.touch-min;
+    border-radius: corner-radius;
+    background: bg-color;
+    clip: true;
+    border-width: ti.has-focus ? 1.5px : 1px;
+    border-color: ti.has-focus ? Theme.accent : Theme.border;
+    opacity: root.enabled ? 1.0 : 0.55;
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: (show-clear && text != "" && !is-password) || allow-toggle-password ? 4px : 14px;
+        spacing: 8px;
+
+        if leading-icon != "": Text {
+            text: leading-icon;
+            color: Theme.text-muted;
+            font-size: Theme.fs-icon;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+
+        Rectangle {
+            horizontal-stretch: 1;
+            background: transparent;
+            clip: true;
+
+            if text == "" && placeholder != "": Text {
+                text: placeholder;
+                color: Theme.text-muted;
+                font-size: input-font-size;
+                font-weight: input-font-weight;
+                vertical-alignment: center;
+                overflow: elide;
+                width: 100%;
+                height: 100%;
+                accessible-role: none;
+            }
+
+            ti := TextInput {
+                text <=> root.text;
+                enabled <=> root.enabled;
+                input-type: (is-password && !show-pw) ? InputType.password : InputType.text;
+                color: Theme.text-primary;
+                selection-background-color: Theme.accent-soft;
+                selection-foreground-color: Theme.text-primary;
+                font-size: input-font-size;
+                font-weight: input-font-weight;
+                vertical-alignment: center;
+                width: 100%;
+                height: 100%;
+                accessible-role: text-input;
+                accessible-label: root.a11y-label;
+                accessible-placeholder-text: root.placeholder;
+                accessible-value <=> root.text;
+                accessible-enabled: root.enabled;
+                edited => { root.edited(self.text); }
+                accepted => { root.accepted(self.text); }
+                changed has-focus => { root.focus-changed(self.has-focus); }
+            }
+        }
+
+        if allow-toggle-password: IconActionButton {
+            icon-text: show-pw ? "◎" : "●";
+            a11y-label: root.toggle-pw-a11y-label;
+            active: show-pw;
+            enabled: root.enabled;
+            clicked => { root.show-pw = !root.show-pw; }
+        }
+
+        if show-clear && text != "" && !is-password: IconActionButton {
+            icon-text: "✕";
+            a11y-label: root.clear-a11y-label;
+            enabled: root.enabled;
+            clicked => {
+                root.text = "";
+                root.edited("");
+                root.cleared();
+            }
+        }
+    }
+}
+
+export component ToggleSwitchRow inherits Rectangle {
+    in property <string> label;
+    in property <string> subtitle: "";
+    in-out property <bool> checked: false;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+
+    min-height: Theme.touch-min;
+    border-radius: 14px;
+    background: ta.pressed && root.enabled ? Theme.border : Theme.surface-alt;
+    opacity: root.enabled ? 1.0 : 0.45;
+    clip: true;
+
+    accessible-role: switch;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        padding-top: 8px;
+        padding-bottom: 8px;
+        spacing: 12px;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+
+            Text {
+                text: label;
+                color: Theme.text-primary;
+                font-size: Theme.fs-body;
+                font-weight: 600;
+                wrap: word-wrap;
+                accessible-role: none;
+            }
+
+            if subtitle != "": Text {
+                text: subtitle;
+                color: Theme.text-muted;
+                font-size: Theme.fs-caption;
+                wrap: word-wrap;
+                accessible-role: none;
+            }
+        }
+
+        Rectangle {
+            width: 46px;
+            height: 26px;
+            border-radius: 13px;
+            y: (parent.height - self.height) / 2;
+            background: checked ? Theme.accent : Theme.border;
+
+            animate background { duration: 120ms; }
+
+            Rectangle {
+                width: 20px;
+                height: 20px;
+                border-radius: 10px;
+                y: 3px;
+                x: checked ? 23px : 3px;
+                background: checked ? Theme.on-accent : Theme.surface;
+
+                animate x { duration: 120ms; easing: ease-out; }
+            }
+        }
+    }
+
+    ta := TouchArea {
+        width: 100%;
+        height: 100%;
+        enabled <=> root.enabled;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
+}
+
+export component MarkdownTextEdit inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder: "";
+    in property <string> a11y-label: placeholder;
+    in property <bool> enabled: true;
+    out property <bool> has-focus <=> ti.has-focus;
+    callback edited(string);
+
+    border-radius: 14px;
+    background: Theme.surface;
+    border-width: ti.has-focus ? 1.5px : 1px;
+    border-color: ti.has-focus ? Theme.accent : Theme.border;
+    clip: true;
+
+    flick := Flickable {
+        width: 100%;
+        height: 100%;
+        interactive: true;
+        viewport-width: self.width;
+        viewport-height: max(self.height, ti.preferred-height + 24px);
+
+        TouchArea {
+            width: parent.width;
+            height: max(flick.height, flick.viewport-height);
+            enabled <=> root.enabled;
+            clicked => { ti.focus(); }
+        }
+
+        if root.text == "" && root.placeholder != "": Text {
+            x: 14px;
+            y: 12px;
+            width: parent.width - 28px;
+            text: root.placeholder;
+            color: Theme.text-muted;
+            font-size: Theme.fs-body;
+            wrap: word-wrap;
+            accessible-role: none;
+        }
+
+        ti := TextInput {
+            x: 14px;
+            y: 12px;
+            width: parent.width - 28px;
+            height: max(flick.height - 24px, self.preferred-height);
+            text <=> root.text;
+            enabled <=> root.enabled;
+            single-line: false;
+            wrap: word-wrap;
+            color: Theme.text-primary;
+            selection-background-color: Theme.accent-soft;
+            selection-foreground-color: Theme.text-primary;
+            font-size: Theme.fs-body;
+            accessible-role: text-input;
+            accessible-label: root.a11y-label;
+            accessible-placeholder-text: root.placeholder;
+            accessible-value <=> root.text;
+            accessible-enabled: root.enabled;
+
+            edited => { root.edited(self.text); }
+
+            cursor-position-changed(cpos) => {
+                if (cpos.y + flick.viewport-y < 16px) {
+                    flick.viewport-y = min(0px, max(flick.height - flick.viewport-height, -cpos.y + 16px));
+                } else if (cpos.y + flick.viewport-y > flick.height - 40px) {
+                    flick.viewport-y = min(0px, max(flick.height - flick.viewport-height, flick.height - cpos.y - 40px));
+                }
+            }
+        }
+    }
+}
+
+export component ConfirmModal inherits Rectangle {
+    in property <bool> open: false;
+    in property <string> title;
+    in property <string> message;
+    in property <string> confirm-label;
+    in property <string> cancel-label;
+    in property <bool> danger: true;
+    in property <length> inset-top: 34px;
+    in property <length> inset-bottom: 24px;
+    in property <length> inset-ime: 0px;
+    callback confirmed();
+    callback cancelled();
+
+    width: 100%;
+    height: 100%;
+    background: transparent;
+
+    if open: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #000000A6;
+
+        TouchArea {
+            clicked => { root.cancelled(); }
+        }
+
+        flick-modal := Flickable {
+            x: 20px;
+            y: max(16px, inset-top + 8px);
+            width: parent.width - 40px;
+            height: parent.height - max(16px, inset-top + 8px) - max(16px, max(inset-bottom, inset-ime) + 8px);
+            interactive: true;
+            viewport-width: self.width;
+            viewport-height: max(self.height, card.preferred-height);
+
+            card := Rectangle {
+                y: max(0px, (flick-modal.height - self.height) / 2);
+                width: parent.width;
+                border-radius: 20px;
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: Theme.border;
+                clip: true;
+
+                TouchArea { /* absorb taps */ }
+
+                VerticalLayout {
+                    padding: 18px;
+                    spacing: 14px;
+
+                    Text {
+                        text: root.title;
+                        color: Theme.text-primary;
+                        font-size: Theme.fs-heading;
+                        font-weight: 800;
+                        wrap: word-wrap;
+                    }
+
+                    Text {
+                        text: root.message;
+                        color: Theme.text-secondary;
+                        font-size: Theme.fs-body;
+                        wrap: word-wrap;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+
+                        ActionPill {
+                            horizontal-stretch: 1;
+                            label: root.cancel-label;
+                            clicked => { root.cancelled(); }
+                        }
+
+                        ActionPill {
+                            horizontal-stretch: 1;
+                            label: root.confirm-label;
+                            danger: root.danger;
+                            primary: !root.danger;
+                            clicked => { root.confirmed(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

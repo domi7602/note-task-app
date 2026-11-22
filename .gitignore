@@ -1,0 +1,23 @@
+*.iml
+.gradle/
+/local.properties
+/.idea/
+.DS_Store
+build/
+/app/build
+/captures
+.externalNativeBuild
+.cxx
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# Rust
+rust/target/
+
+# dlltool-Workaround-Binary (aus dem NDK kopierbar, siehe build-android.ps1)
+rust/.tools/
+
+# Rust-Buildartefakte (regenerierbar via build-android.ps1)
+/app/src/main/jniLibs/

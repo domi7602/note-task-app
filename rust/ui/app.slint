@@ -1,0 +1,4053 @@
+import { Palette } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import {
+    TagChip,
+    ActionPill,
+    IconActionButton,
+    NavTabButton,
+    SectionHeader,
+    SwatchCircle,
+    StyledInput,
+    ToggleSwitchRow,
+    MarkdownTextEdit,
+    ConfirmModal
+} from "components.slint";
+
+export struct CategoryItem {
+    id: int,
+    name: string,
+    color: color,
+    color-hex: string,
+    note-count: int,
+}
+
+export struct NoteCardItem {
+    id: int,
+    title: string,
+    snippet: string,
+    category-name: string,
+    category-color: color,
+    pinned: bool,
+    links-count: int,
+    updated-at: string,
+    tags: [string],
+}
+
+export struct TaskRowItem {
+    id: int,
+    title: string,
+    is-done: bool,
+    priority: int,
+    priority-label: string,
+    due-label: string,
+    category-name: string,
+    category-color: color,
+    reminder-label: string,
+    is-overdue: bool,
+    recurrence-label: string,
+}
+
+export struct CalendarDayItem {
+    day: int,
+    in-month: bool,
+    is-today: bool,
+    is-selected: bool,
+}
+
+export struct LinkedNoteItem {
+    title: string,
+    exists: bool,
+    note-id: int,
+}
+
+export struct MarkdownBlockData {
+    kind: int,       // 0 = Paragraph, 1 = Heading, 2 = Bullet, 3 = Numbered, 4 = Checkbox, 5 = Quote, 6 = Code
+    level: int,      // Heading level (1..3) or Numbered item index
+    text: string,
+    checked: bool,
+    line-idx: int,
+    links: [string],
+}
+
+export struct TrashItemData {
+    id: int,
+    is-note: bool,
+    title: string,
+    subtitle: string,
+    category-color: color,
+    deleted-label: string,
+}
+
+component NoteCard inherits Rectangle {
+    in property <NoteCardItem> note;
+    in property <bool> compact: false;
+    in property <bool> is-de: false;
+    callback clicked();
+
+    border-radius: 14px;
+    background: ta.pressed ? Theme.surface-alt : Theme.surface;
+    border-width: 1px;
+    border-color: Theme.border.with-alpha(0.5);
+    clip: true;
+
+    accessible-role: button;
+    accessible-label: note.title + ", " + note.category-name + ", " + note.updated-at;
+    accessible-action-default => { root.clicked(); }
+
+    animate background { duration: 100ms; }
+
+    HorizontalLayout {
+        spacing: 0px;
+
+        // Category accent bar on left edge
+        Rectangle {
+            width: 4px;
+            background: note.category-color;
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            padding-left: 12px;
+            padding-right: 14px;
+            padding-top: compact ? 10px : 12px;
+            padding-bottom: compact ? 10px : 12px;
+            spacing: compact ? 4px : 6px;
+
+            HorizontalLayout {
+                alignment: space-between;
+                spacing: 8px;
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+
+                    if note.pinned: Text {
+                        text: "★";
+                        color: Theme.accent-text;
+                        font-size: Theme.fs-small;
+                        vertical-alignment: center;
+                        accessible-role: none;
+                    }
+
+                    Text {
+                        text: note.title;
+                        color: Theme.text-primary;
+                        font-size: Theme.fs-heading;
+                        font-weight: 700;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        accessible-role: none;
+                    }
+                }
+
+                Text {
+                    text: note.updated-at;
+                    color: Theme.text-muted;
+                    font-size: Theme.fs-caption;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+            }
+
+            if !compact && note.snippet != "": Text {
+                text: note.snippet;
+                color: Theme.text-secondary;
+                font-size: Theme.fs-body;
+                wrap: word-wrap;
+                accessible-role: none;
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+
+                Rectangle {
+                    width: 8px;
+                    height: 8px;
+                    border-radius: 4px;
+                    background: note.category-color;
+                    y: (parent.height - self.height) / 2;
+                }
+
+                Text {
+                    text: note.category-name;
+                    color: Theme.text-secondary;
+                    font-size: Theme.fs-caption;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    accessible-role: none;
+                }
+
+                if note.links-count > 0: Text {
+                    text: "· " + note.links-count + (note.links-count == 1 ? (is-de ? " Link" : " link") : (is-de ? " Links" : " links"));
+                    color: Theme.accent-text;
+                    font-size: Theme.fs-caption;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    accessible-role: none;
+                }
+            }
+
+            if note.tags.length > 0: Rectangle {
+                height: max(22px, note-tags-row.preferred-height);
+                clip: true;
+                background: transparent;
+
+                note-tags-row := HorizontalLayout {
+                    x: 0px;
+                    y: 0px;
+                    height: parent.height;
+                    spacing: 6px;
+                    alignment: start;
+
+                    for tag in note.tags: Rectangle {
+                        height: max(20px, tag-txt.preferred-height + 4px);
+                        border-radius: self.height / 2;
+                        background: Theme.accent-soft;
+                        clip: true;
+
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            alignment: center;
+
+                            tag-txt := Text {
+                                text: "#" + tag;
+                                color: Theme.accent-text;
+                                font-size: Theme.fs-caption;
+                                font-weight: 600;
+                                overflow: elide;
+                                accessible-role: none;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    ta := TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => { root.clicked(); }
+    }
+}
+
+component TaskRow inherits Rectangle {
+    in property <TaskRowItem> task;
+    in property <bool> is-de: false;
+    callback toggle();
+    callback edit();
+    callback delete();
+
+    border-radius: 14px;
+    background: ta-body.pressed ? Theme.surface-alt : Theme.surface;
+    border-width: 1px;
+    border-color: (task.is-overdue && !task.is-done) ? Theme.danger.with-alpha(0.55) : Theme.border.with-alpha(0.5);
+    clip: true;
+
+    animate background { duration: 100ms; }
+
+    HorizontalLayout {
+        spacing: 0px;
+
+        // Priority / overdue indicator bar on left edge
+        Rectangle {
+            width: 4px;
+            background: task.is-done ? Theme.border :
+                        (task.is-overdue || task.priority == 2) ? Theme.danger :
+                        task.priority == 1 ? Theme.warning : Theme.success;
+        }
+
+        HorizontalLayout {
+            horizontal-stretch: 1;
+            padding-left: 4px;
+            padding-right: 4px;
+            padding-top: 6px;
+            padding-bottom: 6px;
+            spacing: 4px;
+
+            // 48x48dp Checkbox touch target
+            Rectangle {
+                width: Theme.touch-min;
+                height: Theme.touch-min;
+                background: transparent;
+                y: (parent.height - self.height) / 2;
+
+                accessible-role: checkbox;
+                accessible-label: task.title;
+                accessible-checkable: true;
+                accessible-checked: task.is-done;
+                accessible-action-default => { root.toggle(); }
+
+                Rectangle {
+                    width: 24px;
+                    height: 24px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 12px;
+                    background: task.is-done ? Theme.accent : (ta-check.pressed ? Theme.surface-alt : transparent);
+                    border-width: 2px;
+                    border-color: task.is-done ? Theme.accent : Theme.text-muted;
+
+                    if task.is-done: Text {
+                        text: "✓";
+                        color: Theme.on-accent;
+                        font-size: Theme.fs-small;
+                        font-weight: 800;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        accessible-role: none;
+                    }
+                }
+
+                ta-check := TouchArea {
+                    width: 100%;
+                    height: 100%;
+                    clicked => { root.toggle(); }
+                }
+            }
+
+            // Task details (tap body to edit task)
+            Rectangle {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                min-height: Theme.touch-min;
+                background: transparent;
+
+                accessible-role: button;
+                accessible-label: (is-de ? "Aufgabe bearbeiten: " : "Edit task: ") + task.title;
+                accessible-action-default => { root.edit(); }
+
+                VerticalLayout {
+                    padding-top: 6px;
+                    padding-bottom: 6px;
+                    padding-right: 4px;
+                    spacing: 4px;
+
+                    // Title with clean strikethrough when completed
+                    Rectangle {
+                        clip: true;
+                        height: title-txt.preferred-height;
+
+                        title-txt := Text {
+                            width: 100%;
+                            text: task.title;
+                            color: task.is-done ? Theme.text-muted : Theme.text-primary;
+                            font-size: Theme.fs-body;
+                            font-weight: task.is-done ? 400 : 600;
+                            wrap: word-wrap;
+                            accessible-role: none;
+                        }
+
+                        if task.is-done: Rectangle {
+                            x: 0px;
+                            y: parent.height / 2;
+                            width: min(parent.width, title-txt.preferred-width);
+                            height: 1.5px;
+                            background: Theme.text-muted;
+                        }
+                    }
+
+                    // Primary metadata line (elided cleanly)
+                    HorizontalLayout {
+                        spacing: 6px;
+
+                        Text {
+                            text: task.priority-label;
+                            color: task.is-done ? Theme.text-muted :
+                                   task.priority == 2 ? Theme.danger :
+                                   task.priority == 1 ? Theme.warning : Theme.success;
+                            font-size: Theme.fs-caption;
+                            font-weight: 700;
+                            overflow: elide;
+                            accessible-role: none;
+                        }
+
+                        Text {
+                            text: (task.is-overdue && !task.is-done ? "· ⚠ " : "· ") + task.due-label;
+                            color: (task.is-overdue && !task.is-done) ? Theme.danger : Theme.text-muted;
+                            font-size: Theme.fs-caption;
+                            font-weight: (task.is-overdue && !task.is-done) ? 700 : 500;
+                            overflow: elide;
+                            accessible-role: none;
+                        }
+
+                        Rectangle {
+                            width: 7px;
+                            height: 7px;
+                            border-radius: 3.5px;
+                            background: task.is-done ? Theme.text-muted : task.category-color;
+                            y: (parent.height - self.height) / 2;
+                        }
+
+                        Text {
+                            text: task.category-name;
+                            color: task.is-done ? Theme.text-muted : Theme.text-secondary;
+                            font-size: Theme.fs-caption;
+                            font-weight: 600;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            accessible-role: none;
+                        }
+                    }
+
+                    // Optional reminder & recurrence badges
+                    if task.reminder-label != "" || task.recurrence-label != "": HorizontalLayout {
+                        spacing: 8px;
+
+                        if task.reminder-label != "": Text {
+                            text: task.reminder-label;
+                            color: task.is-done ? Theme.text-muted : Theme.accent-text;
+                            font-size: Theme.fs-caption;
+                            font-weight: 700;
+                            overflow: elide;
+                            min-width: 0px;
+                            accessible-role: none;
+                        }
+
+                        if task.recurrence-label != "": Text {
+                            text: "↻ " + task.recurrence-label;
+                            color: task.is-done ? Theme.text-muted : Theme.text-secondary;
+                            font-size: Theme.fs-caption;
+                            font-weight: 600;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            accessible-role: none;
+                        }
+                    }
+                }
+
+                ta-body := TouchArea {
+                    width: 100%;
+                    height: 100%;
+                    clicked => { root.edit(); }
+                }
+            }
+
+            // 48x48dp Delete button
+            IconActionButton {
+                icon-text: "✕";
+                a11y-label: (is-de ? "Aufgabe löschen: " : "Delete task: ") + task.title;
+                danger: false;
+                y: (parent.height - self.height) / 2;
+                clicked => { root.delete(); }
+            }
+        }
+    }
+}
+
+component MarkdownPreviewView inherits Rectangle {
+    in property <[MarkdownBlockData]> blocks: [];
+    in property <string> fallback-content: "";
+    in property <bool> is-de: false;
+    callback toggle-checkbox(int);
+    callback open-link(string);
+
+    border-radius: 14px;
+    background: Theme.surface;
+    border-width: 1px;
+    border-color: Theme.border;
+    clip: true;
+
+    Flickable {
+        width: 100%;
+        height: 100%;
+        interactive: true;
+        viewport-width: self.width;
+        viewport-height: preview-col.preferred-height;
+
+        preview-col := VerticalLayout {
+            width: parent.width;
+            padding: 14px;
+            spacing: 10px;
+
+            if blocks.length == 0 && fallback-content == "": Text {
+                text: is-de ? "Keine Inhalte vorhanden." : "Empty note.";
+                color: Theme.text-muted;
+                font-size: Theme.fs-body;
+                font-italic: true;
+            }
+
+            if blocks.length == 0 && fallback-content != "": Text {
+                text: fallback-content;
+                color: Theme.text-primary;
+                font-size: Theme.fs-body;
+                wrap: word-wrap;
+            }
+
+            for block in blocks: VerticalLayout {
+                spacing: 6px;
+
+                // 0 = Paragraph
+                if block.kind == 0: Text {
+                    text: block.text;
+                    color: Theme.text-primary;
+                    font-size: Theme.fs-body;
+                    wrap: word-wrap;
+                }
+
+                // 1 = Heading
+                if block.kind == 1: Text {
+                    text: block.text;
+                    color: Theme.text-primary;
+                    font-size: block.level <= 1 ? Theme.fs-title : block.level == 2 ? Theme.fs-heading : Theme.fs-body;
+                    font-weight: 800;
+                    wrap: word-wrap;
+                }
+
+                // 2 = Bullet
+                if block.kind == 2: HorizontalLayout {
+                    spacing: 8px;
+                    padding-left: 4px;
+
+                    Text {
+                        text: "•";
+                        color: Theme.accent-text;
+                        font-size: Theme.fs-body;
+                        font-weight: 800;
+                    }
+                    Text {
+                        text: block.text;
+                        color: Theme.text-primary;
+                        font-size: Theme.fs-body;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                    }
+                }
+
+                // 3 = Numbered
+                if block.kind == 3: HorizontalLayout {
+                    spacing: 8px;
+                    padding-left: 4px;
+
+                    Text {
+                        text: block.level + ".";
+                        color: Theme.accent-text;
+                        font-size: Theme.fs-body;
+                        font-weight: 700;
+                    }
+                    Text {
+                        text: block.text;
+                        color: Theme.text-primary;
+                        font-size: Theme.fs-body;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                    }
+                }
+
+                // 4 = Interactive Checkbox
+                if block.kind == 4: Rectangle {
+                    min-height: Theme.touch-min;
+                    border-radius: 12px;
+                    background: cb-ta.pressed ? Theme.surface-alt : transparent;
+
+                    accessible-role: checkbox;
+                    accessible-label: block.text;
+                    accessible-checkable: true;
+                    accessible-checked: block.checked;
+                    accessible-action-default => { root.toggle-checkbox(block.line-idx); }
+
+                    HorizontalLayout {
+                        padding-left: 4px;
+                        padding-right: 8px;
+                        padding-top: 8px;
+                        padding-bottom: 8px;
+                        spacing: 10px;
+
+                        Rectangle {
+                            width: 22px;
+                            height: 22px;
+                            border-radius: 6px;
+                            y: (parent.height - self.height) / 2;
+                            background: block.checked ? Theme.accent : transparent;
+                            border-width: 2px;
+                            border-color: block.checked ? Theme.accent : Theme.text-muted;
+
+                            if block.checked: Text {
+                                text: "✓";
+                                color: Theme.on-accent;
+                                font-size: Theme.fs-small;
+                                font-weight: 800;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                accessible-role: none;
+                            }
+                        }
+
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            clip: true;
+                            height: max(22px, cb-txt.preferred-height);
+                            y: (parent.height - self.height) / 2;
+
+                            cb-txt := Text {
+                                width: 100%;
+                                text: block.text;
+                                color: block.checked ? Theme.text-muted : Theme.text-primary;
+                                font-size: Theme.fs-body;
+                                wrap: word-wrap;
+                                vertical-alignment: center;
+                                accessible-role: none;
+                            }
+
+                            if block.checked: Rectangle {
+                                x: 0px;
+                                y: parent.height / 2;
+                                width: min(parent.width, cb-txt.preferred-width);
+                                height: 1.5px;
+                                background: Theme.text-muted;
+                            }
+                        }
+                    }
+
+                    cb-ta := TouchArea {
+                        width: 100%;
+                        height: 100%;
+                        clicked => { root.toggle-checkbox(block.line-idx); }
+                    }
+                }
+
+                // 5 = Quote
+                if block.kind == 5: Rectangle {
+                    border-radius: 10px;
+                    background: Theme.surface-alt;
+                    clip: true;
+
+                    HorizontalLayout {
+                        spacing: 0px;
+
+                        Rectangle {
+                            width: 4px;
+                            background: Theme.accent;
+                        }
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            padding: 10px;
+
+                            Text {
+                                text: block.text;
+                                color: Theme.text-secondary;
+                                font-size: Theme.fs-body;
+                                font-italic: true;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+
+                // 6 = Code block
+                if block.kind == 6: Rectangle {
+                    border-radius: 10px;
+                    background: Theme.surface-alt;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    clip: true;
+
+                    VerticalLayout {
+                        padding: 10px;
+
+                        Text {
+                            text: block.text;
+                            color: Theme.text-primary;
+                            font-size: Theme.fs-small;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                // Clickable [[WikiLinks]] inside this block
+                if block.links.length > 0: Flickable {
+                    height: Theme.touch-min;
+                    interactive: true;
+                    viewport-height: self.height;
+                    viewport-width: max(self.width, block-links-row.preferred-width);
+
+                    block-links-row := HorizontalLayout {
+                        height: parent.height;
+                        spacing: 6px;
+                        for link-title in block.links: TagChip {
+                            label: "↗ " + link-title;
+                            dot-color: Theme.accent;
+                            active: true;
+                            a11y-label: (is-de ? "Verknüpfte Notiz öffnen: " : "Open linked note: ") + link-title;
+                            clicked => { root.open-link(link-title); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component MainWindow inherits Window {
+    title: "VaultNotes";
+    background: Theme.bg;
+
+    // Dynamic system insets (dp from Android)
+    in property <length> inset-top: 34px;
+    in property <length> inset-bottom: 24px;
+    in property <length> inset-ime: 0px;
+
+    // Navigation & Global state
+    in-out property <int> active-tab: 0; // 0 = Notes, 1 = Tasks, 2 = Settings
+    in-out property <bool> editor-open: false;
+    in-out property <string> vault-name: "My Vault";
+    in-out property <string> vault-name-draft: "My Vault";
+    in-out property <string> status-banner: "";
+    in property <bool> status-is-error: false;
+    in property <string> status-action-label: "";
+
+    // Toast auto-dismiss tick counter
+    property <int> toast-ticks: 0;
+    changed status-banner => {
+        root.toast-ticks = root.status-banner != "" ? (root.status-action-label != "" ? 10 : 7) : 0;
+    }
+
+    // Personalization state mirrored into Theme & std-widgets Palette
+    in-out property <bool> dark-mode <=> Theme.dark-mode;
+    changed dark-mode => {
+        Palette.color-scheme = dark-mode ? ColorScheme.dark : ColorScheme.light;
+    }
+    init => {
+        Palette.color-scheme = dark-mode ? ColorScheme.dark : ColorScheme.light;
+    }
+    in-out property <int> accent-index <=> Theme.accent-index;
+    in-out property <int> font-scale-index <=> Theme.font-scale-index;
+    in-out property <int> language-index: 0; // 0 = English, 1 = Deutsch
+    property <bool> is-de: language-index == 1;
+
+    // Categories
+    in-out property <[CategoryItem]> categories: [];
+    in-out property <int> selected-note-category: 0; // 0 = All
+    in-out property <int> selected-task-category: 0; // 0 = All
+    in property <string> selected-task-category-name: "";
+    in property <color> selected-task-category-color: Theme.accent;
+
+    // Notes list
+    in-out property <string> note-search: "";
+    in-out property <[NoteCardItem]> pinned-notes: [];
+    in-out property <[NoteCardItem]> other-notes: [];
+    in-out property <int> visible-notes-count: 0;
+    in-out property <int> total-notes-count: 0;
+    in-out property <bool> compact-notes: false;
+    in-out property <bool> note-sort-alpha: false;
+
+    // Note editor state
+    in-out property <int> editor-note-id: -1;
+    in-out property <string> editor-title: "";
+    in-out property <string> editor-content: "";
+    in-out property <int> editor-category-id: 1;
+    in-out property <string> editor-category-name: "General";
+    in-out property <color> editor-category-color: Theme.accent;
+    in-out property <bool> editor-pinned: false;
+    in-out property <bool> editor-cat-picker-open: false;
+    in-out property <bool> editor-links-expanded: false;
+    in-out property <bool> editor-confirm-delete: false;
+    in-out property <[LinkedNoteItem]> editor-outgoing-links: [];
+    in-out property <[LinkedNoteItem]> editor-backlinks: [];
+    in-out property <bool> editor-preview-mode: false;
+    in property <[MarkdownBlockData]> editor-preview-blocks: [];
+    in property <[string]> editor-tags: [];
+    in property <bool> can-navigate-back: false;
+
+    // Task planner state
+    in-out property <[TaskRowItem]> tasks: [];
+    in-out property <int> task-filter: 0; // 0 = Open, 1 = High, 2 = Done, 3 = All
+    in-out property <string> task-search-query: "";
+    in-out property <int> open-tasks-count: 0;
+    in property <int> filtered-open-tasks-count: -1;
+    in-out property <int> high-tasks-count: 0;
+    in-out property <int> done-tasks-count: 0;
+    in-out property <int> completion-percent: 0;
+    in-out property <bool> task-options-open: false;
+    in-out property <bool> task-cat-filter-open: false;
+    property <int> display-open-tasks-count: filtered-open-tasks-count >= 0 ? filtered-open-tasks-count : open-tasks-count;
+
+    // Quick-add task form
+    in-out property <string> new-task-title: "";
+    in-out property <int> new-task-priority: 1; // 0 = Low, 1 = Med, 2 = High
+    in-out property <string> new-task-due: "Today";
+    in-out property <int> new-task-category-id: 1;
+    in-out property <bool> new-task-has-schedule: false;
+    in-out property <string> new-task-schedule-label: "";
+
+    // Task edit modal state
+    in-out property <bool> task-edit-open: false;
+    in-out property <int> task-edit-id: -1;
+    in-out property <string> task-edit-title: "";
+    in-out property <int> task-edit-priority: 1;
+    in-out property <int> task-edit-category-idx: 0;
+    in-out property <string> task-edit-due-label: "";
+    in-out property <int> task-edit-recurrence: 0; // 0 = None, 1 = Daily, 2 = Weekly, 3 = Monthly
+    in-out property <int> task-edit-lead-min: -1;
+    in-out property <bool> task-edit-is-alarm: false;
+
+    // Calendar & Reminder Picker state
+    in-out property <bool> cal-picker-open: false;
+    in-out property <string> cal-month-label: "";
+    in-out property <[CalendarDayItem]> cal-days: [];
+    in-out property <int> cal-hour: 12;
+    in-out property <int> cal-minute: 0;
+    in-out property <int> cal-lead-min: 10; // -1 = off, 0 = on time, 5, 10, 30, 60
+
+    // Personalize: new category form
+    in-out property <string> new-cat-name: "";
+    in-out property <int> new-cat-color-index: 0;
+
+    // Trash (Papierkorb) state
+    in-out property <bool> trash-open: false;
+    in property <[TrashItemData]> trash-items: [];
+    in property <int> trash-count: 0;
+
+    // Vault Lock & Security state
+    in property <bool> vault-locked: false;
+    in property <string> vault-lock-error: "";
+    in property <bool> vault-lock-enabled: false;
+    in-out property <string> lock-password-draft: "";
+
+    // Android Permissions state
+    in property <bool> has-notif-perm: true;
+    in property <bool> has-exact-alarm-perm: true;
+    in property <bool> has-fullscreen-perm: true;
+
+    // Local UI confirmation & security dialog states
+    property <bool> confirm-clear-done-open: false;
+    property <bool> confirm-delete-cat-open: false;
+    property <int> pending-delete-cat-id: -1;
+    property <string> pending-delete-cat-name: "";
+    property <bool> confirm-empty-trash-open: false;
+    property <bool> security-modal-open: false;
+    property <int> security-modal-mode: 0; // 0 = enable, 1 = change, 2 = disable
+    property <string> sec-old-password: "";
+    property <string> sec-new-password: "";
+    property <string> sec-confirm-password: "";
+    property <string> sec-local-error: "";
+
+    // Callbacks: Notes
+    callback search-notes-changed(string);
+    callback select-note-category(int);
+    callback toggle-note-sort();
+    callback create-new-note();
+    callback open-note(int);
+    callback open-or-create-linked-note(string);
+    callback select-editor-category(int);
+    callback save-editor-note();
+    callback close-editor();
+    callback toggle-editor-pin();
+    callback delete-editor-note();
+    callback insert-markdown-snippet(string);
+    callback editor-content-changed();
+    callback extract-todos-from-note();
+    callback toggle-editor-preview(bool);
+    callback toggle-preview-checkbox(int);
+    callback navigate-back-note();
+    callback share-current-note();
+
+    // Callbacks: Tasks
+    callback set-task-filter(int);
+    callback select-task-category(int);
+    callback task-search-changed(string);
+    callback add-task();
+    callback toggle-task(int);
+    callback delete-task(int);
+    callback clear-completed-tasks();
+    callback open-task-edit(int);
+    callback save-task-edit();
+    callback close-task-edit();
+    callback open-task-edit-calendar();
+    callback clear-task-edit-due();
+
+    // Callbacks: Calendar & Reminder Picker
+    callback open-calendar-picker();
+    callback cal-prev-month();
+    callback cal-next-month();
+    callback cal-select-day(int);
+    callback cal-adjust-hour(int);
+    callback cal-adjust-minute(int);
+    callback cal-quick-offset(int);
+    callback cal-set-lead(int);
+    callback cal-apply();
+    callback cal-clear();
+    callback cal-cancel();
+
+    // Callbacks: Personalization & Status
+    callback set-dark-mode(bool);
+    callback set-accent-index(int);
+    callback set-font-scale(int);
+    callback set-language-index(int);
+    callback save-vault-name(string);
+    callback add-category(string, int);
+    callback delete-category(int);
+    callback dismiss-banner();
+    callback dismiss-status();
+    callback status-action();
+
+    // Callbacks: Trash
+    callback open-trash();
+    callback close-trash();
+    callback restore-trash-item(bool, int);
+    callback purge-trash-item(bool, int);
+    callback empty-trash();
+
+    // Callbacks: Vault Lock, Backup & Android Permissions
+    callback unlock-vault(string);
+    callback lock-vault-now();
+    callback enable-vault-lock(string);
+    callback change-vault-passphrase(string, string);
+    callback disable-vault-lock(string);
+    callback export-vault-backup();
+    callback import-vault-backup();
+    callback open-notification-settings();
+    callback open-exact-alarm-settings();
+    callback open-fullscreen-settings();
+
+    // Auto-dismiss timer for non-error toast banners
+    Timer {
+        interval: 500ms;
+        running: root.toast-ticks > 0 && !root.status-is-error;
+        triggered => {
+            root.toast-ticks -= 1;
+            if (root.toast-ticks <= 0 && root.status-banner != "") {
+                root.status-banner = "";
+                root.dismiss-status();
+                root.dismiss-banner();
+            }
+        }
+    }
+
+    FocusScope {
+        width: 100%;
+        height: 100%;
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                if (root.vault-locked) {
+                    return accept;
+                }
+                if (root.cal-picker-open) {
+                    root.cal-picker-open = false;
+                    root.cal-cancel();
+                    return accept;
+                }
+                if (root.confirm-clear-done-open) {
+                    root.confirm-clear-done-open = false;
+                    return accept;
+                }
+                if (root.confirm-delete-cat-open) {
+                    root.confirm-delete-cat-open = false;
+                    return accept;
+                }
+                if (root.confirm-empty-trash-open) {
+                    root.confirm-empty-trash-open = false;
+                    return accept;
+                }
+                if (root.security-modal-open) {
+                    root.security-modal-open = false;
+                    return accept;
+                }
+                if (root.task-edit-open) {
+                    root.task-edit-open = false;
+                    root.close-task-edit();
+                    return accept;
+                }
+                if (root.trash-open) {
+                    root.trash-open = false;
+                    root.close-trash();
+                    return accept;
+                }
+                if (root.editor-open) {
+                    if (root.editor-confirm-delete) {
+                        root.editor-confirm-delete = false;
+                        return accept;
+                    }
+                    if (root.editor-cat-picker-open) {
+                        root.editor-cat-picker-open = false;
+                        return accept;
+                    }
+                    if (root.editor-links-expanded) {
+                        root.editor-links-expanded = false;
+                        return accept;
+                    }
+                    root.close-editor();
+                    return accept;
+                }
+            }
+            reject
+        }
+
+        VerticalLayout {
+            width: 100%;
+            height: 100%;
+            spacing: 0px;
+
+            // Dynamic top safe-area spacer (status bar / display cutout)
+            Rectangle {
+                height: root.inset-top;
+                background: Theme.bg;
+            }
+
+            // Main content area (fills remaining height so bottom nav & IME stay pinned)
+            Rectangle {
+                vertical-stretch: 1;
+                background: transparent;
+                clip: true;
+
+                // ============================================================
+                // FULL-SCREEN NOTE EDITOR
+                // ============================================================
+                if editor-open: VerticalLayout {
+                    width: 100%;
+                    height: 100%;
+                    padding: 14px;
+                    spacing: 10px;
+
+                    // Tier 1 Top bar (Back, History-Back, Preview toggle, Save)
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: space-between;
+
+                        HorizontalLayout {
+                            spacing: 4px;
+
+                            ActionPill {
+                                label: is-de ? "← Zurück" : "← Back";
+                                a11y-label: is-de ? "Editor schließen" : "Close editor";
+                                clicked => {
+                                    root.editor-cat-picker-open = false;
+                                    root.editor-links-expanded = false;
+                                    root.editor-confirm-delete = false;
+                                    root.close-editor();
+                                }
+                            }
+
+                            if can-navigate-back: IconActionButton {
+                                icon-text: "↩";
+                                a11y-label: is-de ? "Zur vorherigen verknüpften Notiz" : "Back to previous note";
+                                surface-bg: Theme.surface-alt;
+                                clicked => { root.navigate-back-note(); }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 6px;
+
+                            ActionPill {
+                                label: editor-preview-mode ? (is-de ? "✎ Bearb." : "✎ Edit") : (is-de ? "👁 Lesen" : "👁 Read");
+                                primary: false;
+                                a11y-label: editor-preview-mode
+                                    ? (is-de ? "Zum Bearbeitungsmodus wechseln" : "Switch to edit mode")
+                                    : (is-de ? "Zum Lesemodus wechseln" : "Switch to preview mode");
+                                clicked => {
+                                    root.editor-preview-mode = !root.editor-preview-mode;
+                                    root.toggle-editor-preview(root.editor-preview-mode);
+                                }
+                            }
+
+                            ActionPill {
+                                label: is-de ? "Speichern" : "Save";
+                                primary: true;
+                                clicked => { root.save-editor-note(); }
+                            }
+                        }
+                    }
+
+                    // Inline delete confirmation bar
+                    if editor-confirm-delete: Rectangle {
+                        border-radius: 12px;
+                        background: Theme.danger-soft;
+                        border-width: 1px;
+                        border-color: Theme.danger.with-alpha(0.5);
+                        clip: true;
+
+                        HorizontalLayout {
+                            padding: 10px;
+                            spacing: 8px;
+                            alignment: space-between;
+
+                            Text {
+                                text: is-de ? "Notiz in den Papierkorb verschieben?" : "Move this note to Trash?";
+                                color: Theme.danger;
+                                font-size: Theme.fs-small;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                                wrap: word-wrap;
+                            }
+
+                            HorizontalLayout {
+                                spacing: 6px;
+
+                                ActionPill {
+                                    label: is-de ? "Abbrechen" : "Cancel";
+                                    clicked => { root.editor-confirm-delete = false; }
+                                }
+
+                                ActionPill {
+                                    label: is-de ? "Löschen" : "Delete";
+                                    danger: true;
+                                    clicked => {
+                                        root.editor-confirm-delete = false;
+                                        root.delete-editor-note();
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Title input
+                    StyledInput {
+                        text <=> root.editor-title;
+                        placeholder: is-de ? "Notiztitel..." : "Note title...";
+                        a11y-label: is-de ? "Notiztitel" : "Note title";
+                        bg-color: Theme.surface;
+                        corner-radius: 12px;
+                        input-font-size: Theme.fs-heading;
+                        input-font-weight: 700;
+                        show-clear: false;
+                        edited => { root.editor-content-changed(); }
+                    }
+
+                    // Tier 2 Meta, Actions & Markdown Formatting Strip
+                    Flickable {
+                        height: Theme.touch-min;
+                        vertical-stretch: 0;
+                        interactive: true;
+                        viewport-height: self.height;
+                        viewport-width: max(self.width, editor-tools-row.preferred-width);
+
+                        editor-tools-row := HorizontalLayout {
+                            height: parent.height;
+                            spacing: 6px;
+
+                            TagChip {
+                                label: editor-category-name + (editor-cat-picker-open ? " ▴" : " ▾");
+                                dot-color: editor-category-color;
+                                active: editor-cat-picker-open;
+                                a11y-label: is-de ? "Kategorie wählen" : "Choose category";
+                                clicked => { root.editor-cat-picker-open = !root.editor-cat-picker-open; }
+                            }
+
+                            IconActionButton {
+                                icon-text: editor-pinned ? "★" : "☆";
+                                a11y-label: editor-pinned ? (is-de ? "Notiz lösen" : "Unpin note") : (is-de ? "Notiz anpinnen" : "Pin note");
+                                active: editor-pinned;
+                                surface-bg: Theme.surface-alt;
+                                clicked => { root.toggle-editor-pin(); }
+                            }
+
+                            IconActionButton {
+                                icon-text: "↗";
+                                a11y-label: is-de ? "Notiz teilen" : "Share note";
+                                surface-bg: Theme.surface-alt;
+                                clicked => { root.share-current-note(); }
+                            }
+
+                            IconActionButton {
+                                icon-text: "🗑";
+                                a11y-label: is-de ? "Notiz löschen" : "Delete note";
+                                danger: true;
+                                surface-bg: Theme.surface-alt;
+                                clicked => { root.editor-confirm-delete = !root.editor-confirm-delete; }
+                            }
+
+                            if !editor-preview-mode: ActionPill {
+                                label: "# H1";
+                                a11y-label: is-de ? "Überschrift einfügen" : "Insert heading";
+                                clicked => { root.insert-markdown-snippet("\n# "); }
+                            }
+                            if !editor-preview-mode: ActionPill {
+                                label: is-de ? "• Liste" : "• List";
+                                clicked => { root.insert-markdown-snippet("\n- "); }
+                            }
+                            if !editor-preview-mode: ActionPill {
+                                label: "☐ Todo";
+                                clicked => { root.insert-markdown-snippet("\n- [ ] "); }
+                            }
+                            if !editor-preview-mode: ActionPill {
+                                label: "[[Link]]";
+                                clicked => { root.insert-markdown-snippet(is-de ? "[[Notiztitel]]" : "[[Note Title]]"); }
+                            }
+                            ActionPill {
+                                label: is-de ? "→ Aufgaben" : "→ Tasks";
+                                a11y-label: is-de ? "Todos in Aufgaben übernehmen" : "Extract todos to tasks";
+                                clicked => { root.extract-todos-from-note(); }
+                            }
+                        }
+                    }
+
+                    // Collapsible category picker strip
+                    if editor-cat-picker-open: Flickable {
+                        height: Theme.touch-min;
+                        vertical-stretch: 0;
+                        interactive: true;
+                        viewport-height: self.height;
+                        viewport-width: max(self.width, editor-cat-row.preferred-width);
+
+                        editor-cat-row := HorizontalLayout {
+                            height: parent.height;
+                            spacing: 8px;
+                            for cat in categories: TagChip {
+                                label: cat.name;
+                                dot-color: cat.color;
+                                active: editor-category-id == cat.id;
+                                clicked => {
+                                    root.select-editor-category(cat.id);
+                                    root.editor-cat-picker-open = false;
+                                }
+                            }
+                        }
+                    }
+
+                    // Parsed #tag chips strip
+                    if editor-tags.length > 0: Flickable {
+                        height: Theme.touch-min;
+                        vertical-stretch: 0;
+                        interactive: true;
+                        viewport-height: self.height;
+                        viewport-width: max(self.width, editor-tags-row.preferred-width);
+
+                        editor-tags-row := HorizontalLayout {
+                            height: parent.height;
+                            spacing: 6px;
+                            for tag in editor-tags: TagChip {
+                                label: "#" + tag;
+                                show-dot: false;
+                                active: true;
+                                a11y-label: (is-de ? "Nach Tag filtern: #" : "Filter by tag: #") + tag;
+                                clicked => {
+                                    root.note-search = "#" + tag;
+                                    root.search-notes-changed("#" + tag);
+                                    root.close-editor();
+                                    root.active-tab = 0;
+                                }
+                            }
+                        }
+                    }
+
+                    // Multi-line Markdown editor OR structured Reading/Preview mode
+                    if !editor-preview-mode: MarkdownTextEdit {
+                        vertical-stretch: 1;
+                        min-height: inset-ime > 40px ? 96px : 140px;
+                        text <=> root.editor-content;
+                        placeholder: is-de
+                            ? "Notiz schreiben... ([[Link]], - [ ] Aufgabe, #tag)"
+                            : "Write your note... ([[Link]], - [ ] task, #tag)";
+                        a11y-label: is-de ? "Notizinhalt" : "Note content";
+                        edited => { root.editor-content-changed(); }
+                    }
+
+                    if editor-preview-mode: MarkdownPreviewView {
+                        vertical-stretch: 1;
+                        min-height: 140px;
+                        blocks: root.editor-preview-blocks;
+                        fallback-content: root.editor-content;
+                        is-de: root.is-de;
+                        toggle-checkbox(line-idx) => { root.toggle-preview-checkbox(line-idx); }
+                        open-link(title) => { root.open-or-create-linked-note(title); }
+                    }
+
+                    // Collapsible Connected Notes (WikiLinks & Backlinks)
+                    if editor-outgoing-links.length > 0 || editor-backlinks.length > 0: Rectangle {
+                        vertical-stretch: 0;
+                        border-radius: 14px;
+                        background: Theme.surface;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        clip: true;
+
+                        VerticalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            padding-bottom: editor-links-expanded ? 8px : 0px;
+                            spacing: 6px;
+
+                            Rectangle {
+                                height: Theme.touch-min;
+                                background: links-hdr-ta.pressed ? Theme.surface-alt : transparent;
+                                border-radius: 12px;
+
+                                accessible-role: button;
+                                accessible-label: (is-de ? "Verknüpfungen umschalten (" : "Toggle links (")
+                                    + (editor-outgoing-links.length + editor-backlinks.length) + ")";
+                                accessible-expandable: true;
+                                accessible-expanded: root.editor-links-expanded;
+                                accessible-action-default => { root.editor-links-expanded = !root.editor-links-expanded; }
+
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    padding-left: 8px;
+                                    padding-right: 8px;
+
+                                    Text {
+                                        text: (is-de ? "↗ Verknüpfungen (" : "↗ Links (")
+                                            + (editor-outgoing-links.length + editor-backlinks.length)
+                                            + ")";
+                                        color: Theme.text-secondary;
+                                        font-size: Theme.fs-small;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                        horizontal-stretch: 1;
+                                        accessible-role: none;
+                                    }
+
+                                    Text {
+                                        text: editor-links-expanded ? "▴" : "▾";
+                                        color: Theme.text-muted;
+                                        font-size: Theme.fs-body;
+                                        vertical-alignment: center;
+                                        accessible-role: none;
+                                    }
+                                }
+
+                                links-hdr-ta := TouchArea {
+                                    width: 100%;
+                                    height: 100%;
+                                    clicked => { root.editor-links-expanded = !root.editor-links-expanded; }
+                                }
+                            }
+
+                            if editor-links-expanded: Flickable {
+                                height: min(inset-ime > 40px ? 96px : 150px, links-inner.preferred-height);
+                                interactive: true;
+                                viewport-width: self.width;
+                                viewport-height: links-inner.preferred-height;
+
+                                links-inner := VerticalLayout {
+                                    width: parent.width;
+                                    spacing: 6px;
+
+                                    if editor-outgoing-links.length > 0: VerticalLayout {
+                                        spacing: 2px;
+                                        Text {
+                                            text: is-de ? "Ausgehend" : "Outgoing";
+                                            color: Theme.text-muted;
+                                            font-size: Theme.fs-caption;
+                                            font-weight: 700;
+                                        }
+                                        Flickable {
+                                            height: Theme.touch-min;
+                                            interactive: true;
+                                            viewport-height: self.height;
+                                            viewport-width: max(self.width, outgoing-links-row.preferred-width);
+
+                                            outgoing-links-row := HorizontalLayout {
+                                                height: parent.height;
+                                                spacing: 6px;
+                                                for link in editor-outgoing-links: TagChip {
+                                                    label: link.exists ? ("↗ " + link.title) : ("+ " + link.title);
+                                                    dot-color: link.exists ? Theme.accent : Theme.text-muted;
+                                                    active: link.exists;
+                                                    clicked => { root.open-or-create-linked-note(link.title); }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if editor-backlinks.length > 0: VerticalLayout {
+                                        spacing: 2px;
+                                        Text {
+                                            text: is-de ? "Rückverweise" : "Backlinks";
+                                            color: Theme.text-muted;
+                                            font-size: Theme.fs-caption;
+                                            font-weight: 700;
+                                        }
+                                        Flickable {
+                                            height: Theme.touch-min;
+                                            interactive: true;
+                                            viewport-height: self.height;
+                                            viewport-width: max(self.width, backlinks-row.preferred-width);
+
+                                            backlinks-row := HorizontalLayout {
+                                                height: parent.height;
+                                                spacing: 6px;
+                                                for blink in editor-backlinks: TagChip {
+                                                    label: "↙ " + blink.title;
+                                                    dot-color: Theme.success;
+                                                    active: false;
+                                                    clicked => { root.open-note(blink.note-id); }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ============================================================
+                // TAB 0: NOTES VAULT
+                // ============================================================
+                if !editor-open && active-tab == 0: VerticalLayout {
+                    width: 100%;
+                    height: 100%;
+                    padding: 16px;
+                    spacing: 10px;
+
+                    // Clean Header
+                    HorizontalLayout {
+                        alignment: space-between;
+                        spacing: 8px;
+
+                        VerticalLayout {
+                            spacing: 2px;
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+
+                            Text {
+                                text: vault-name;
+                                color: Theme.text-primary;
+                                font-size: Theme.fs-title;
+                                font-weight: 800;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: (visible-notes-count == total-notes-count
+                                    ? (total-notes-count + (is-de ? (total-notes-count == 1 ? " Notiz" : " Notizen") : (total-notes-count == 1 ? " note" : " notes")))
+                                    : (visible-notes-count + " / " + total-notes-count + (is-de ? " Notizen" : " notes")));
+                                color: Theme.text-muted;
+                                font-size: Theme.fs-small;
+                                overflow: elide;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 6px;
+
+                            ActionPill {
+                                label: note-sort-alpha ? "A–Z" : "↓";
+                                primary: note-sort-alpha;
+                                a11y-label: is-de ? "Notizen sortieren" : "Sort notes";
+                                clicked => { root.toggle-note-sort(); }
+                            }
+
+                            IconActionButton {
+                                icon-text: compact-notes ? "▤" : "☰";
+                                active: compact-notes;
+                                surface-bg: Theme.surface-alt;
+                                a11y-label: is-de ? "Kompakte Ansicht umschalten" : "Toggle compact view";
+                                clicked => { root.compact-notes = !root.compact-notes; }
+                            }
+                        }
+                    }
+
+                    // Search Bar
+                    StyledInput {
+                        text <=> root.note-search;
+                        placeholder: is-de ? "Notizen durchsuchen..." : "Search notes...";
+                        a11y-label: is-de ? "Notizen durchsuchen" : "Search notes";
+                        clear-a11y-label: is-de ? "Suche leeren" : "Clear search";
+                        leading-icon: "⌕";
+                        edited(q) => { root.search-notes-changed(q); }
+                        cleared => { root.search-notes-changed(""); }
+                    }
+
+                    // Category filter strip with counts
+                    Flickable {
+                        height: Theme.touch-min;
+                        vertical-stretch: 0;
+                        interactive: true;
+                        viewport-height: self.height;
+                        viewport-width: max(self.width, note-cats-row.preferred-width);
+
+                        note-cats-row := HorizontalLayout {
+                            height: parent.height;
+                            spacing: 8px;
+
+                            TagChip {
+                                label: (is-de ? "Alle (" : "All (") + total-notes-count + ")";
+                                show-dot: false;
+                                active: selected-note-category == 0;
+                                clicked => { root.select-note-category(0); }
+                            }
+
+                            for cat in categories: TagChip {
+                                label: cat.note-count > 0 ? (cat.name + " (" + cat.note-count + ")") : cat.name;
+                                dot-color: cat.color;
+                                active: selected-note-category == cat.id;
+                                clicked => { root.select-note-category(cat.id); }
+                            }
+                        }
+                    }
+
+                    // Notes list
+                    Flickable {
+                        vertical-stretch: 1;
+                        interactive: true;
+                        viewport-width: self.width;
+                        viewport-height: notes-col.preferred-height;
+
+                        notes-col := VerticalLayout {
+                            width: parent.width;
+                            spacing: compact-notes ? 7px : 10px;
+                            padding-bottom: 84px; // Keep last item clear of FAB
+
+                            if pinned-notes.length == 0 && other-notes.length == 0: Rectangle {
+                                min-height: 120px;
+                                border-radius: 16px;
+                                background: Theme.surface;
+                                border-width: 1px;
+                                border-color: Theme.border.with-alpha(0.5);
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    padding: 16px;
+                                    spacing: 6px;
+
+                                    Text {
+                                        text: note-search != "" || selected-note-category != 0
+                                            ? (is-de ? "Keine Treffer in dieser Kategorie/Suche" : "No matching notes")
+                                            : (is-de ? "Noch keine Notizen" : "No notes yet");
+                                        color: Theme.text-primary;
+                                        font-size: Theme.fs-heading;
+                                        font-weight: 700;
+                                        horizontal-alignment: center;
+                                        wrap: word-wrap;
+                                    }
+                                    Text {
+                                        text: note-search != "" || selected-note-category != 0
+                                            ? (is-de ? "Filter anpassen oder neue Notiz erstellen." : "Try another filter or create a new note.")
+                                            : (is-de ? "Tippe unten rechts auf '+' für deine erste Notiz." : "Tap '+' below to create your first note.");
+                                        color: Theme.text-muted;
+                                        font-size: Theme.fs-small;
+                                        horizontal-alignment: center;
+                                        wrap: word-wrap;
+                                    }
+
+                                    if note-search != "" || selected-note-category != 0: HorizontalLayout {
+                                        alignment: center;
+                                        ActionPill {
+                                            label: is-de ? "Filter zurücksetzen" : "Reset filters";
+                                            clicked => {
+                                                root.note-search = "";
+                                                root.search-notes-changed("");
+                                                root.select-note-category(0);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if pinned-notes.length > 0: SectionHeader {
+                                title: is-de ? "★ ANGEPINNT" : "★ PINNED";
+                                count: pinned-notes.length;
+                            }
+
+                            for note in pinned-notes: NoteCard {
+                                note: note;
+                                compact: root.compact-notes;
+                                is-de: root.is-de;
+                                clicked => { root.open-note(note.id); }
+                            }
+
+                            if pinned-notes.length > 0 && other-notes.length > 0: SectionHeader {
+                                title: is-de ? "NOTIZEN" : "NOTES";
+                                count: other-notes.length;
+                            }
+
+                            for note in other-notes: NoteCard {
+                                note: note;
+                                compact: root.compact-notes;
+                                is-de: root.is-de;
+                                clicked => { root.open-note(note.id); }
+                            }
+                        }
+                    }
+                }
+
+                // Thumb-friendly Bottom-Right FAB for New Note
+                if !editor-open && active-tab == 0 && inset-ime <= 48px: Rectangle {
+                    width: 56px;
+                    height: 56px;
+                    x: parent.width - self.width - 18px;
+                    y: parent.height - self.height - 18px;
+                    border-radius: 28px;
+                    background: fab-ta.pressed ? Theme.accent.darker(0.15) : Theme.accent;
+                    drop-shadow-blur: 14px;
+                    drop-shadow-color: #00000055;
+                    drop-shadow-offset-y: 4px;
+
+                    accessible-role: button;
+                    accessible-label: is-de ? "Neue Notiz erstellen" : "Create new note";
+                    accessible-action-default => { root.create-new-note(); }
+
+                    Text {
+                        text: "+";
+                        color: Theme.on-accent;
+                        font-size: 26px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        accessible-role: none;
+                    }
+
+                    fab-ta := TouchArea {
+                        width: 100%;
+                        height: 100%;
+                        clicked => { root.create-new-note(); }
+                    }
+                }
+
+                // ============================================================
+                // TAB 1: TASKS
+                // ============================================================
+                if !editor-open && active-tab == 1: VerticalLayout {
+                    width: 100%;
+                    height: 100%;
+                    padding: 16px;
+                    spacing: 10px;
+
+                    // Header + inline stats + Clear Done
+                    HorizontalLayout {
+                        alignment: space-between;
+                        spacing: 8px;
+
+                        VerticalLayout {
+                            spacing: 2px;
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+
+                            Text {
+                                text: is-de ? "Aufgaben" : "Tasks";
+                                color: Theme.text-primary;
+                                font-size: Theme.fs-title;
+                                font-weight: 800;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: display-open-tasks-count + (is-de ? " offen · " : " open · ")
+                                    + (high-tasks-count > 0 ? (high-tasks-count + (is-de ? " hoch · " : " high · ")) : "")
+                                    + completion-percent + (is-de ? "% erledigt" : "% done");
+                                color: Theme.text-muted;
+                                font-size: Theme.fs-small;
+                                overflow: elide;
+                            }
+                        }
+
+                        if done-tasks-count > 0: ActionPill {
+                            label: is-de ? "Erledigte löschen" : "Clear Done";
+                            danger: true;
+                            clicked => { root.confirm-clear-done-open = true; }
+                        }
+                    }
+
+                    // Slim Progress Bar
+                    Rectangle {
+                        height: 5px;
+                        vertical-stretch: 0;
+                        border-radius: 3px;
+                        background: Theme.surface-alt;
+
+                        Rectangle {
+                            x: 0px;
+                            y: 0px;
+                            height: 100%;
+                            width: parent.width * completion-percent / 100;
+                            border-radius: 3px;
+                            background: Theme.accent;
+                        }
+                    }
+
+                    // Quick-Add Card (options controlled explicitly without layout jumps on typing)
+                    Rectangle {
+                        vertical-stretch: 0;
+                        border-radius: 16px;
+                        background: Theme.surface;
+                        border-width: 1px;
+                        border-color: Theme.border.with-alpha(0.5);
+                        clip: true;
+
+                        VerticalLayout {
+                            padding: 10px;
+                            spacing: 6px;
+
+                            HorizontalLayout {
+                                spacing: 4px;
+
+                                StyledInput {
+                                    horizontal-stretch: 1;
+                                    text <=> root.new-task-title;
+                                    placeholder: is-de ? "Aufgabe hinzufügen..." : "Add a task...";
+                                    a11y-label: is-de ? "Neue Aufgabe" : "New task";
+                                    show-clear: false;
+                                    accepted => {
+                                        if (root.new-task-title != "") {
+                                            root.add-task();
+                                            root.task-options-open = false;
+                                        }
+                                    }
+                                }
+
+                                IconActionButton {
+                                    icon-text: "📅";
+                                    active: new-task-has-schedule;
+                                    surface-bg: Theme.surface-alt;
+                                    a11y-label: is-de ? "Termin und Erinnerung wählen" : "Schedule date and reminder";
+                                    clicked => { root.open-calendar-picker(); }
+                                }
+
+                                IconActionButton {
+                                    icon-text: task-options-open ? "▴" : "▾";
+                                    active: task-options-open;
+                                    surface-bg: Theme.surface-alt;
+                                    a11y-label: is-de ? "Aufgaben-Optionen umschalten" : "Toggle task options";
+                                    clicked => { root.task-options-open = !root.task-options-open; }
+                                }
+
+                                ActionPill {
+                                    label: is-de ? "+ Neu" : "+ Add";
+                                    primary: true;
+                                    enabled: new-task-title != "";
+                                    clicked => {
+                                        root.add-task();
+                                        root.task-options-open = false;
+                                    }
+                                }
+                            }
+
+                            // Single schedule summary chip when active
+                            if new-task-has-schedule && new-task-schedule-label != "": HorizontalLayout {
+                                spacing: 4px;
+                                alignment: start;
+
+                                TagChip {
+                                    label: "📅 " + new-task-schedule-label;
+                                    show-dot: false;
+                                    active: true;
+                                    clicked => { root.open-calendar-picker(); }
+                                }
+
+                                IconActionButton {
+                                    icon-text: "✕";
+                                    a11y-label: is-de ? "Termin entfernen" : "Clear schedule";
+                                    clicked => { root.cal-clear(); }
+                                }
+                            }
+
+                            // Priority, Due & Category selectors (collapsible)
+                            if task-options-open: VerticalLayout {
+                                spacing: 4px;
+
+                                Flickable {
+                                    height: Theme.touch-min;
+                                    interactive: true;
+                                    viewport-height: self.height;
+                                    viewport-width: max(self.width, task-prio-row.preferred-width);
+
+                                    task-prio-row := HorizontalLayout {
+                                        height: parent.height;
+                                        spacing: 6px;
+
+                                        TagChip {
+                                            label: is-de ? "Niedrig" : "Low";
+                                            dot-color: Theme.success;
+                                            active: new-task-priority == 0;
+                                            clicked => { root.new-task-priority = 0; }
+                                        }
+                                        TagChip {
+                                            label: is-de ? "Mittel" : "Med";
+                                            dot-color: Theme.warning;
+                                            active: new-task-priority == 1;
+                                            clicked => { root.new-task-priority = 1; }
+                                        }
+                                        TagChip {
+                                            label: is-de ? "Hoch" : "High";
+                                            dot-color: Theme.danger;
+                                            active: new-task-priority == 2;
+                                            clicked => { root.new-task-priority = 2; }
+                                        }
+
+                                        if !new-task-has-schedule: TagChip {
+                                            label: is-de ? "Heute" : "Today";
+                                            show-dot: false;
+                                            active: new-task-due == "Today";
+                                            clicked => { root.new-task-due = "Today"; }
+                                        }
+                                        if !new-task-has-schedule: TagChip {
+                                            label: is-de ? "Morgen" : "Tomorrow";
+                                            show-dot: false;
+                                            active: new-task-due == "Tomorrow";
+                                            clicked => { root.new-task-due = "Tomorrow"; }
+                                        }
+                                        if !new-task-has-schedule: TagChip {
+                                            label: is-de ? "Diese Woche" : "This Week";
+                                            show-dot: false;
+                                            active: new-task-due == "This Week";
+                                            clicked => { root.new-task-due = "This Week"; }
+                                        }
+                                        if !new-task-has-schedule: TagChip {
+                                            label: is-de ? "📅 Kalender & Alarm" : "📅 Date & Reminder";
+                                            show-dot: false;
+                                            active: false;
+                                            clicked => { root.open-calendar-picker(); }
+                                        }
+                                    }
+                                }
+
+                                Flickable {
+                                    height: Theme.touch-min;
+                                    interactive: true;
+                                    viewport-height: self.height;
+                                    viewport-width: max(self.width, task-add-cats-row.preferred-width);
+
+                                    task-add-cats-row := HorizontalLayout {
+                                        height: parent.height;
+                                        spacing: 6px;
+                                        for cat in categories: TagChip {
+                                            label: cat.name;
+                                            dot-color: cat.color;
+                                            active: new-task-category-id == cat.id;
+                                            clicked => { root.new-task-category-id = cat.id; }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Task Search Bar
+                    StyledInput {
+                        text <=> root.task-search-query;
+                        placeholder: is-de ? "Aufgaben durchsuchen..." : "Search tasks...";
+                        a11y-label: is-de ? "Aufgaben durchsuchen" : "Search tasks";
+                        clear-a11y-label: is-de ? "Suche leeren" : "Clear search";
+                        leading-icon: "⌕";
+                        edited(q) => { root.task-search-changed(q); }
+                        cleared => { root.task-search-changed(""); }
+                    }
+
+                    // Status filter row + Category filter toggle
+                    Flickable {
+                        height: Theme.touch-min;
+                        vertical-stretch: 0;
+                        interactive: true;
+                        viewport-height: self.height;
+                        viewport-width: max(self.width, task-status-row.preferred-width);
+
+                        task-status-row := HorizontalLayout {
+                            height: parent.height;
+                            spacing: 6px;
+
+                            TagChip {
+                                label: (is-de ? "Offen (" : "Open (") + display-open-tasks-count + ")";
+                                show-dot: false;
+                                active: task-filter == 0;
+                                clicked => { root.set-task-filter(0); }
+                            }
+                            TagChip {
+                                label: is-de ? "Hoch" : "High";
+                                dot-color: Theme.danger;
+                                active: task-filter == 1;
+                                clicked => { root.set-task-filter(1); }
+                            }
+                            TagChip {
+                                label: is-de ? "Erledigt" : "Done";
+                                dot-color: Theme.success;
+                                active: task-filter == 2;
+                                clicked => { root.set-task-filter(2); }
+                            }
+                            TagChip {
+                                label: is-de ? "Alle" : "All";
+                                show-dot: false;
+                                active: task-filter == 3;
+                                clicked => { root.set-task-filter(3); }
+                            }
+                            TagChip {
+                                label: (selected-task-category == 0
+                                    ? (is-de ? "Kategorie" : "Category")
+                                    : (selected-task-category-name != "" ? selected-task-category-name : (is-de ? "Gefiltert" : "Filtered")))
+                                    + (task-cat-filter-open ? " ▴" : " ▾");
+                                show-dot: selected-task-category != 0;
+                                dot-color: selected-task-category-color;
+                                active: task-cat-filter-open || selected-task-category != 0;
+                                clicked => { root.task-cat-filter-open = !root.task-cat-filter-open; }
+                            }
+                        }
+                    }
+
+                    // Collapsible category filter row for tasks
+                    if task-cat-filter-open: Flickable {
+                        height: Theme.touch-min;
+                        vertical-stretch: 0;
+                        interactive: true;
+                        viewport-height: self.height;
+                        viewport-width: max(self.width, task-cats-row.preferred-width);
+
+                        task-cats-row := HorizontalLayout {
+                            height: parent.height;
+                            spacing: 6px;
+
+                            TagChip {
+                                label: is-de ? "Alle" : "All";
+                                show-dot: false;
+                                active: selected-task-category == 0;
+                                clicked => {
+                                    root.select-task-category(0);
+                                    root.task-cat-filter-open = false;
+                                }
+                            }
+
+                            for cat in categories: TagChip {
+                                label: cat.name;
+                                dot-color: cat.color;
+                                active: selected-task-category == cat.id;
+                                clicked => {
+                                    root.select-task-category(cat.id);
+                                    root.task-cat-filter-open = false;
+                                }
+                            }
+                        }
+                    }
+
+                    // Task list
+                    Flickable {
+                        vertical-stretch: 1;
+                        interactive: true;
+                        viewport-width: self.width;
+                        viewport-height: tasks-col.preferred-height;
+
+                        tasks-col := VerticalLayout {
+                            width: parent.width;
+                            spacing: 8px;
+                            padding-bottom: 16px;
+
+                            if tasks.length == 0: Rectangle {
+                                min-height: 112px;
+                                border-radius: 16px;
+                                background: Theme.surface;
+                                border-width: 1px;
+                                border-color: Theme.border.with-alpha(0.5);
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    padding: 16px;
+                                    spacing: 6px;
+
+                                    Text {
+                                        text: (task-search-query != "" || selected-task-category != 0)
+                                            ? (is-de ? "Keine Treffer in dieser Kategorie/Suche" : "No tasks match this filter")
+                                            : task-filter == 0
+                                            ? (is-de ? "Alles erledigt" : "All caught up")
+                                            : (is-de ? "Keine Aufgaben hier" : "No tasks here");
+                                        color: Theme.text-primary;
+                                        font-size: Theme.fs-heading;
+                                        font-weight: 700;
+                                        horizontal-alignment: center;
+                                        wrap: word-wrap;
+                                    }
+                                    Text {
+                                        text: (task-search-query != "" || selected-task-category != 0)
+                                            ? (is-de ? "Filter zurücksetzen oder Suche anpassen." : "Reset filters or adjust your search.")
+                                            : (is-de ? "Füge oben eine neue Aufgabe hinzu." : "Add a task above to get started.");
+                                        color: Theme.text-muted;
+                                        font-size: Theme.fs-small;
+                                        horizontal-alignment: center;
+                                        wrap: word-wrap;
+                                    }
+
+                                    if task-search-query != "" || selected-task-category != 0: HorizontalLayout {
+                                        alignment: center;
+                                        ActionPill {
+                                            label: is-de ? "Filter zurücksetzen" : "Reset filters";
+                                            clicked => {
+                                                root.task-search-query = "";
+                                                root.task-search-changed("");
+                                                root.select-task-category(0);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            for task in tasks: TaskRow {
+                                task: task;
+                                is-de: root.is-de;
+                                toggle => { root.toggle-task(task.id); }
+                                edit => { root.open-task-edit(task.id); }
+                                delete => { root.delete-task(task.id); }
+                            }
+                        }
+                    }
+                }
+
+                // ============================================================
+                // TAB 2: SETTINGS
+                // ============================================================
+                if !editor-open && active-tab == 2: settings-flick := Flickable {
+                    width: 100%;
+                    height: 100%;
+                    interactive: true;
+                    viewport-width: self.width;
+                    viewport-height: settings-col.preferred-height;
+
+                    function scroll-to-y(target-y: length) {
+                        if (settings-col.preferred-height > settings-flick.height) {
+                            settings-flick.viewport-y = max(
+                                settings-flick.height - settings-col.preferred-height,
+                                min(0px, -target-y + 16px)
+                            );
+                        }
+                    }
+
+                    changed height => {
+                        if (vault-input.has-focus) {
+                            settings-flick.scroll-to-y(vault-card.y);
+                        } else if (new-cat-input.has-focus) {
+                            settings-flick.scroll-to-y(cats-card.y);
+                        }
+                    }
+
+                    settings-col := VerticalLayout {
+                        width: parent.width;
+                        padding: 16px;
+                        spacing: 14px;
+
+                        Text {
+                            text: is-de ? "Einstellungen" : "Settings";
+                            color: Theme.text-primary;
+                            font-size: Theme.fs-title;
+                            font-weight: 800;
+                        }
+
+                        // 0. Language (English / Deutsch)
+                        Rectangle {
+                            border-radius: 16px;
+                            background: Theme.surface;
+                            border-width: 1px;
+                            border-color: Theme.border.with-alpha(0.5);
+
+                            VerticalLayout {
+                                padding: 16px;
+                                spacing: 12px;
+
+                                Text {
+                                    text: is-de ? "Sprache" : "Language";
+                                    color: Theme.text-primary;
+                                    font-size: Theme.fs-heading;
+                                    font-weight: 700;
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+
+                                    Rectangle {
+                                        horizontal-stretch: 1;
+                                        height: Theme.touch-min;
+                                        border-radius: 12px;
+                                        background: lang-en-ta.pressed ? Theme.border : (language-index == 0 ? Theme.accent-soft : Theme.surface-alt);
+                                        border-width: language-index == 0 ? 1.5px : 0px;
+                                        border-color: Theme.accent;
+
+                                        accessible-role: button;
+                                        accessible-label: "English";
+                                        accessible-checkable: true;
+                                        accessible-checked: language-index == 0;
+                                        accessible-action-default => { root.set-language-index(0); }
+
+                                        Text {
+                                            text: "English";
+                                            color: language-index == 0 ? Theme.accent-text : Theme.text-secondary;
+                                            font-size: Theme.fs-body;
+                                            font-weight: 600;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                            accessible-role: none;
+                                        }
+
+                                        lang-en-ta := TouchArea {
+                                            width: 100%;
+                                            height: 100%;
+                                            clicked => { root.set-language-index(0); }
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        horizontal-stretch: 1;
+                                        height: Theme.touch-min;
+                                        border-radius: 12px;
+                                        background: lang-de-ta.pressed ? Theme.border : (language-index == 1 ? Theme.accent-soft : Theme.surface-alt);
+                                        border-width: language-index == 1 ? 1.5px : 0px;
+                                        border-color: Theme.accent;
+
+                                        accessible-role: button;
+                                        accessible-label: "Deutsch";
+                                        accessible-checkable: true;
+                                        accessible-checked: language-index == 1;
+                                        accessible-action-default => { root.set-language-index(1); }
+
+                                        Text {
+                                            text: "Deutsch";
+                                            color: language-index == 1 ? Theme.accent-text : Theme.text-secondary;
+                                            font-size: Theme.fs-body;
+                                            font-weight: 600;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                            accessible-role: none;
+                                        }
+
+                                        lang-de-ta := TouchArea {
+                                            width: 100%;
+                                            height: 100%;
+                                            clicked => { root.set-language-index(1); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 1. Appearance (Mode + Accent + Text Size)
+                        Rectangle {
+                            border-radius: 16px;
+                            background: Theme.surface;
+                            border-width: 1px;
+                            border-color: Theme.border.with-alpha(0.5);
+
+                            VerticalLayout {
+                                padding: 16px;
+                                spacing: 12px;
+
+                                Text {
+                                    text: is-de ? "Darstellung" : "Appearance";
+                                    color: Theme.text-primary;
+                                    font-size: Theme.fs-heading;
+                                    font-weight: 700;
+                                }
+
+                                // Dark / Light Segmented Control
+                                HorizontalLayout {
+                                    spacing: 8px;
+
+                                    Rectangle {
+                                        horizontal-stretch: 1;
+                                        height: Theme.touch-min;
+                                        border-radius: 12px;
+                                        background: dark-ta.pressed ? Theme.border : (dark-mode ? Theme.accent-soft : Theme.surface-alt);
+                                        border-width: dark-mode ? 1.5px : 0px;
+                                        border-color: Theme.accent;
+
+                                        accessible-role: button;
+                                        accessible-label: is-de ? "Dunkles Design" : "Dark mode";
+                                        accessible-checkable: true;
+                                        accessible-checked: dark-mode;
+                                        accessible-action-default => { root.set-dark-mode(true); }
+
+                                        Text {
+                                            text: is-de ? "☾ Dunkel" : "☾ Dark";
+                                            color: dark-mode ? Theme.accent-text : Theme.text-secondary;
+                                            font-size: Theme.fs-body;
+                                            font-weight: 600;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                            accessible-role: none;
+                                        }
+
+                                        dark-ta := TouchArea {
+                                            width: 100%;
+                                            height: 100%;
+                                            clicked => { root.set-dark-mode(true); }
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        horizontal-stretch: 1;
+                                        height: Theme.touch-min;
+                                        border-radius: 12px;
+                                        background: light-ta.pressed ? Theme.border : (!dark-mode ? Theme.accent-soft : Theme.surface-alt);
+                                        border-width: !dark-mode ? 1.5px : 0px;
+                                        border-color: Theme.accent;
+
+                                        accessible-role: button;
+                                        accessible-label: is-de ? "Helles Design" : "Light mode";
+                                        accessible-checkable: true;
+                                        accessible-checked: !dark-mode;
+                                        accessible-action-default => { root.set-dark-mode(false); }
+
+                                        Text {
+                                            text: is-de ? "☀ Hell" : "☀ Light";
+                                            color: !dark-mode ? Theme.accent-text : Theme.text-secondary;
+                                            font-size: Theme.fs-body;
+                                            font-weight: 600;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                            accessible-role: none;
+                                        }
+
+                                        light-ta := TouchArea {
+                                            width: 100%;
+                                            height: 100%;
+                                            clicked => { root.set-dark-mode(false); }
+                                        }
+                                    }
+                                }
+
+                                // Accent colors (scrollable for narrow screens)
+                                Flickable {
+                                    height: Theme.touch-min;
+                                    interactive: true;
+                                    viewport-height: self.height;
+                                    viewport-width: max(self.width, accent-swatch-row.preferred-width);
+
+                                    accent-swatch-row := HorizontalLayout {
+                                        height: parent.height;
+                                        spacing: 4px;
+
+                                        SwatchCircle {
+                                            swatch-color: #9B7EDE;
+                                            check-color: #0F111A;
+                                            selected: accent-index == 0;
+                                            a11y-label: is-de ? "Akzentfarbe Violett" : "Violet accent";
+                                            clicked => { root.set-accent-index(0); }
+                                        }
+                                        SwatchCircle {
+                                            swatch-color: #3B82F6;
+                                            check-color: #FFFFFF;
+                                            selected: accent-index == 1;
+                                            a11y-label: is-de ? "Akzentfarbe Blau" : "Blue accent";
+                                            clicked => { root.set-accent-index(1); }
+                                        }
+                                        SwatchCircle {
+                                            swatch-color: #10B981;
+                                            check-color: #0F111A;
+                                            selected: accent-index == 2;
+                                            a11y-label: is-de ? "Akzentfarbe Smaragd" : "Emerald accent";
+                                            clicked => { root.set-accent-index(2); }
+                                        }
+                                        SwatchCircle {
+                                            swatch-color: #F59E0B;
+                                            check-color: #0F111A;
+                                            selected: accent-index == 3;
+                                            a11y-label: is-de ? "Akzentfarbe Bernstein" : "Amber accent";
+                                            clicked => { root.set-accent-index(3); }
+                                        }
+                                        SwatchCircle {
+                                            swatch-color: #EC4899;
+                                            check-color: #0F111A;
+                                            selected: accent-index == 4;
+                                            a11y-label: is-de ? "Akzentfarbe Pink" : "Rose accent";
+                                            clicked => { root.set-accent-index(4); }
+                                        }
+                                        SwatchCircle {
+                                            swatch-color: #06B6D4;
+                                            check-color: #0F111A;
+                                            selected: accent-index == 5;
+                                            a11y-label: is-de ? "Akzentfarbe Cyan" : "Cyan accent";
+                                            clicked => { root.set-accent-index(5); }
+                                        }
+                                    }
+                                }
+
+                                // Text size
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    TagChip {
+                                        horizontal-stretch: 1;
+                                        label: is-de ? "Klein" : "Small";
+                                        show-dot: false;
+                                        active: font-scale-index == 0;
+                                        clicked => { root.set-font-scale(0); }
+                                    }
+                                    TagChip {
+                                        horizontal-stretch: 1;
+                                        label: is-de ? "Mittel" : "Medium";
+                                        show-dot: false;
+                                        active: font-scale-index == 1;
+                                        clicked => { root.set-font-scale(1); }
+                                    }
+                                    TagChip {
+                                        horizontal-stretch: 1;
+                                        label: is-de ? "Groß" : "Large";
+                                        show-dot: false;
+                                        active: font-scale-index == 2;
+                                        clicked => { root.set-font-scale(2); }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 2. Security / Vault Lock
+                        Rectangle {
+                            border-radius: 16px;
+                            background: Theme.surface;
+                            border-width: 1px;
+                            border-color: Theme.border.with-alpha(0.5);
+
+                            VerticalLayout {
+                                padding: 16px;
+                                spacing: 10px;
+
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    spacing: 8px;
+
+                                    Text {
+                                        text: is-de ? "Sicherheit & Tresor-Sperre" : "Security & Vault Lock";
+                                        color: Theme.text-primary;
+                                        font-size: Theme.fs-heading;
+                                        font-weight: 700;
+                                        horizontal-stretch: 1;
+                                        overflow: elide;
+                                    }
+
+                                    Rectangle {
+                                        height: 24px;
+                                        border-radius: 12px;
+                                        background: vault-lock-enabled ? Theme.success-soft : Theme.surface-alt;
+
+                                        HorizontalLayout {
+                                            padding-left: 10px;
+                                            padding-right: 10px;
+                                            Text {
+                                                text: vault-lock-enabled
+                                                    ? (is-de ? "🔒 Aktiv" : "🔒 Active")
+                                                    : (is-de ? "Aus" : "Off");
+                                                color: vault-lock-enabled ? Theme.success : Theme.text-muted;
+                                                font-size: Theme.fs-caption;
+                                                font-weight: 700;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Text {
+                                    text: is-de
+                                        ? "Schützt Notizen & Aufgaben lokal per Passwort-Verschlüsselung."
+                                        : "Protects notes & tasks locally with passphrase encryption.";
+                                    color: Theme.text-secondary;
+                                    font-size: Theme.fs-small;
+                                    wrap: word-wrap;
+                                }
+
+                                if !vault-lock-enabled: ActionPill {
+                                    label: is-de ? "🔒 Passwort festlegen" : "🔒 Set Passphrase";
+                                    primary: true;
+                                    clicked => {
+                                        root.security-modal-mode = 0;
+                                        root.sec-old-password = "";
+                                        root.sec-new-password = "";
+                                        root.sec-confirm-password = "";
+                                        root.sec-local-error = "";
+                                        root.security-modal-open = true;
+                                    }
+                                }
+
+                                if vault-lock-enabled: VerticalLayout {
+                                    spacing: 6px;
+
+                                    HorizontalLayout {
+                                        spacing: 8px;
+
+                                        ActionPill {
+                                            horizontal-stretch: 1;
+                                            label: is-de ? "🔒 Jetzt sperren" : "🔒 Lock Now";
+                                            primary: true;
+                                            clicked => { root.lock-vault-now(); }
+                                        }
+
+                                        ActionPill {
+                                            horizontal-stretch: 1;
+                                            label: is-de ? "Passwort ändern" : "Change Password";
+                                            clicked => {
+                                                root.security-modal-mode = 1;
+                                                root.sec-old-password = "";
+                                                root.sec-new-password = "";
+                                                root.sec-confirm-password = "";
+                                                root.sec-local-error = "";
+                                                root.security-modal-open = true;
+                                            }
+                                        }
+                                    }
+
+                                    ActionPill {
+                                        label: is-de ? "Sperre entfernen" : "Remove Lock";
+                                        danger: true;
+                                        clicked => {
+                                            root.security-modal-mode = 2;
+                                            root.sec-old-password = "";
+                                            root.sec-new-password = "";
+                                            root.sec-confirm-password = "";
+                                            root.sec-local-error = "";
+                                            root.security-modal-open = true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 3. Backup & Trash
+                        Rectangle {
+                            border-radius: 16px;
+                            background: Theme.surface;
+                            border-width: 1px;
+                            border-color: Theme.border.with-alpha(0.5);
+
+                            VerticalLayout {
+                                padding: 16px;
+                                spacing: 10px;
+
+                                Text {
+                                    text: is-de ? "Backup & Papierkorb" : "Backup & Trash";
+                                    color: Theme.text-primary;
+                                    font-size: Theme.fs-heading;
+                                    font-weight: 700;
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+
+                                    ActionPill {
+                                        horizontal-stretch: 1;
+                                        label: is-de ? "↑ Exportieren" : "↑ Export Backup";
+                                        clicked => { root.export-vault-backup(); }
+                                    }
+
+                                    ActionPill {
+                                        horizontal-stretch: 1;
+                                        label: is-de ? "↓ Importieren" : "↓ Import Backup";
+                                        clicked => { root.import-vault-backup(); }
+                                    }
+                                }
+
+                                ActionPill {
+                                    label: (is-de ? "🗑 Papierkorb öffnen" : "🗑 Open Trash")
+                                        + (trash-count > 0 ? (" (" + trash-count + ")") : "");
+                                    clicked => { root.open-trash(); }
+                                }
+                            }
+                        }
+
+                        // 4. Android Permissions
+                        Rectangle {
+                            border-radius: 16px;
+                            background: Theme.surface;
+                            border-width: 1px;
+                            border-color: Theme.border.with-alpha(0.5);
+
+                            VerticalLayout {
+                                padding: 16px;
+                                spacing: 10px;
+
+                                Text {
+                                    text: is-de ? "Berechtigungen (Erinnerungen)" : "Permissions (Reminders)";
+                                    color: Theme.text-primary;
+                                    font-size: Theme.fs-heading;
+                                    font-weight: 700;
+                                }
+
+                                // Notifications permission
+                                Rectangle {
+                                    min-height: Theme.touch-min;
+                                    border-radius: 12px;
+                                    background: Theme.surface-alt;
+
+                                    HorizontalLayout {
+                                        padding-left: 12px;
+                                        padding-right: 8px;
+                                        spacing: 8px;
+
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            alignment: center;
+                                            min-width: 0px;
+
+                                            Text {
+                                                text: is-de ? "Benachrichtigungen" : "Notifications";
+                                                color: Theme.text-primary;
+                                                font-size: Theme.fs-body;
+                                                font-weight: 600;
+                                                overflow: elide;
+                                            }
+                                            Text {
+                                                text: has-notif-perm ? (is-de ? "✓ Erlaubt" : "✓ Allowed") : (is-de ? "⚠ Deaktiviert" : "⚠ Disabled");
+                                                color: has-notif-perm ? Theme.success : Theme.warning;
+                                                font-size: Theme.fs-caption;
+                                                font-weight: 700;
+                                            }
+                                        }
+
+                                        ActionPill {
+                                            label: is-de ? "Öffnen" : "Open";
+                                            clicked => { root.open-notification-settings(); }
+                                        }
+                                    }
+                                }
+
+                                // Exact alarms permission
+                                Rectangle {
+                                    min-height: Theme.touch-min;
+                                    border-radius: 12px;
+                                    background: Theme.surface-alt;
+
+                                    HorizontalLayout {
+                                        padding-left: 12px;
+                                        padding-right: 8px;
+                                        spacing: 8px;
+
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            alignment: center;
+                                            min-width: 0px;
+
+                                            Text {
+                                                text: is-de ? "Exakte Alarme" : "Exact Alarms";
+                                                color: Theme.text-primary;
+                                                font-size: Theme.fs-body;
+                                                font-weight: 600;
+                                                overflow: elide;
+                                            }
+                                            Text {
+                                                text: has-exact-alarm-perm ? (is-de ? "✓ Aktiv" : "✓ Granted") : (is-de ? "⚠ Eingeschränkt" : "⚠ Restricted");
+                                                color: has-exact-alarm-perm ? Theme.success : Theme.warning;
+                                                font-size: Theme.fs-caption;
+                                                font-weight: 700;
+                                            }
+                                        }
+
+                                        ActionPill {
+                                            label: is-de ? "Öffnen" : "Open";
+                                            clicked => { root.open-exact-alarm-settings(); }
+                                        }
+                                    }
+                                }
+
+                                // Full-screen alarm intents permission
+                                Rectangle {
+                                    min-height: Theme.touch-min;
+                                    border-radius: 12px;
+                                    background: Theme.surface-alt;
+
+                                    HorizontalLayout {
+                                        padding-left: 12px;
+                                        padding-right: 8px;
+                                        spacing: 8px;
+
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            alignment: center;
+                                            min-width: 0px;
+
+                                            Text {
+                                                text: is-de ? "Vollbild-Alarme" : "Full-Screen Alarms";
+                                                color: Theme.text-primary;
+                                                font-size: Theme.fs-body;
+                                                font-weight: 600;
+                                                overflow: elide;
+                                            }
+                                            Text {
+                                                text: has-fullscreen-perm ? (is-de ? "✓ Erlaubt" : "✓ Allowed") : (is-de ? "⚠ Deaktiviert" : "⚠ Disabled");
+                                                color: has-fullscreen-perm ? Theme.success : Theme.warning;
+                                                font-size: Theme.fs-caption;
+                                                font-weight: 700;
+                                            }
+                                        }
+
+                                        ActionPill {
+                                            label: is-de ? "Öffnen" : "Open";
+                                            clicked => { root.open-fullscreen-settings(); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 5. Vault Name
+                        vault-card := Rectangle {
+                            border-radius: 16px;
+                            background: Theme.surface;
+                            border-width: 1px;
+                            border-color: Theme.border.with-alpha(0.5);
+
+                            VerticalLayout {
+                                padding: 16px;
+                                spacing: 10px;
+
+                                Text {
+                                    text: is-de ? "Notizbuch" : "Vault";
+                                    color: Theme.text-primary;
+                                    font-size: Theme.fs-heading;
+                                    font-weight: 700;
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+
+                                    vault-input := StyledInput {
+                                        horizontal-stretch: 1;
+                                        text <=> root.vault-name-draft;
+                                        placeholder: is-de ? "Name des Notizbuchs..." : "Vault name...";
+                                        a11y-label: is-de ? "Notizbuchname" : "Vault name";
+                                        show-clear: false;
+                                        focus-changed(f) => {
+                                            if (f) { settings-flick.scroll-to-y(vault-card.y); }
+                                        }
+                                        accepted => {
+                                            if (root.vault-name-draft != "") {
+                                                root.save-vault-name(root.vault-name-draft);
+                                            }
+                                        }
+                                    }
+
+                                    ActionPill {
+                                        label: is-de ? "Speichern" : "Save";
+                                        primary: true;
+                                        enabled: vault-name-draft != "";
+                                        clicked => { root.save-vault-name(root.vault-name-draft); }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 6. Categories
+                        cats-card := Rectangle {
+                            border-radius: 16px;
+                            background: Theme.surface;
+                            border-width: 1px;
+                            border-color: Theme.border.with-alpha(0.5);
+
+                            VerticalLayout {
+                                padding: 16px;
+                                spacing: 10px;
+
+                                Text {
+                                    text: is-de ? "Kategorien" : "Categories";
+                                    color: Theme.text-primary;
+                                    font-size: Theme.fs-heading;
+                                    font-weight: 700;
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+
+                                    new-cat-input := StyledInput {
+                                        horizontal-stretch: 1;
+                                        text <=> root.new-cat-name;
+                                        placeholder: is-de ? "Neue Kategorie..." : "New category...";
+                                        a11y-label: is-de ? "Neue Kategorie" : "New category";
+                                        show-clear: false;
+                                        focus-changed(f) => {
+                                            if (f) { settings-flick.scroll-to-y(cats-card.y); }
+                                        }
+                                        accepted => {
+                                            if (root.new-cat-name != "") {
+                                                root.add-category(root.new-cat-name, root.new-cat-color-index);
+                                            }
+                                        }
+                                    }
+
+                                    ActionPill {
+                                        label: is-de ? "+ Neu" : "+ Add";
+                                        primary: true;
+                                        enabled: new-cat-name != "";
+                                        clicked => { root.add-category(root.new-cat-name, root.new-cat-color-index); }
+                                    }
+                                }
+
+                                // Color picker
+                                Flickable {
+                                    height: Theme.touch-min;
+                                    interactive: true;
+                                    viewport-height: self.height;
+                                    viewport-width: max(self.width, cat-swatch-row.preferred-width);
+
+                                    cat-swatch-row := HorizontalLayout {
+                                        height: parent.height;
+                                        spacing: 4px;
+
+                                        SwatchCircle {
+                                            swatch-color: #9B7EDE;
+                                            check-color: #0F111A;
+                                            selected: new-cat-color-index == 0;
+                                            a11y-label: is-de ? "Kategoriefarbe Violett" : "Category color Violet";
+                                            clicked => { root.new-cat-color-index = 0; }
+                                        }
+                                        SwatchCircle {
+                                            swatch-color: #3B82F6;
+                                            check-color: #FFFFFF;
+                                            selected: new-cat-color-index == 1;
+                                            a11y-label: is-de ? "Kategoriefarbe Blau" : "Category color Blue";
+                                            clicked => { root.new-cat-color-index = 1; }
+                                        }
+                                        SwatchCircle {
+                                            swatch-color: #10B981;
+                                            check-color: #0F111A;
+                                            selected: new-cat-color-index == 2;
+                                            a11y-label: is-de ? "Kategoriefarbe Smaragd" : "Category color Emerald";
+                                            clicked => { root.new-cat-color-index = 2; }
+                                        }
+                                        SwatchCircle {
+                                            swatch-color: #F59E0B;
+                                            check-color: #0F111A;
+                                            selected: new-cat-color-index == 3;
+                                            a11y-label: is-de ? "Kategoriefarbe Bernstein" : "Category color Amber";
+                                            clicked => { root.new-cat-color-index = 3; }
+                                        }
+                                        SwatchCircle {
+                                            swatch-color: #EC4899;
+                                            check-color: #0F111A;
+                                            selected: new-cat-color-index == 4;
+                                            a11y-label: is-de ? "Kategoriefarbe Pink" : "Category color Rose";
+                                            clicked => { root.new-cat-color-index = 4; }
+                                        }
+                                        SwatchCircle {
+                                            swatch-color: #06B6D4;
+                                            check-color: #0F111A;
+                                            selected: new-cat-color-index == 5;
+                                            a11y-label: is-de ? "Kategoriefarbe Cyan" : "Category color Cyan";
+                                            clicked => { root.new-cat-color-index = 5; }
+                                        }
+                                    }
+                                }
+
+                                // Existing categories list
+                                VerticalLayout {
+                                    spacing: 6px;
+
+                                    for cat in categories: Rectangle {
+                                        min-height: Theme.touch-min;
+                                        border-radius: 12px;
+                                        background: Theme.surface-alt;
+                                        clip: true;
+
+                                        HorizontalLayout {
+                                            padding-left: 12px;
+                                            padding-right: 4px;
+                                            spacing: 8px;
+                                            alignment: space-between;
+
+                                            HorizontalLayout {
+                                                spacing: 8px;
+                                                horizontal-stretch: 1;
+                                                min-width: 0px;
+
+                                                Rectangle {
+                                                    width: 10px;
+                                                    height: 10px;
+                                                    border-radius: 5px;
+                                                    background: cat.color;
+                                                    y: (parent.height - self.height) / 2;
+                                                }
+                                                Text {
+                                                    text: cat.name;
+                                                    color: Theme.text-primary;
+                                                    font-size: Theme.fs-body;
+                                                    font-weight: 500;
+                                                    vertical-alignment: center;
+                                                    overflow: elide;
+                                                    horizontal-stretch: 1;
+                                                    min-width: 0px;
+                                                }
+                                            }
+
+                                            if cat.id > 1: IconActionButton {
+                                                icon-text: "✕";
+                                                a11y-label: (is-de ? "Kategorie löschen: " : "Delete category: ") + cat.name;
+                                                clicked => {
+                                                    root.pending-delete-cat-id = cat.id;
+                                                    root.pending-delete-cat-name = cat.name;
+                                                    root.confirm-delete-cat-open = true;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } // end main content area Rectangle
+
+            // ============================================================
+            // BOTTOM NAVIGATION BAR (HIDDEN WHEN EDITOR OR IME IS OPEN)
+            // ============================================================
+            if !editor-open && inset-ime <= 48px: Rectangle {
+                width: 100%;
+                height: 68px;
+                background: Theme.nav-bg;
+
+                accessible-role: tab-list;
+                accessible-item-count: 3;
+
+                // Subtle top divider
+                Rectangle {
+                    x: 0px;
+                    y: 0px;
+                    width: 100%;
+                    height: 1px;
+                    background: Theme.border;
+                }
+
+                NavTabButton {
+                    x: 0px;
+                    y: 1px;
+                    width: parent.width / 3;
+                    height: parent.height - 1px;
+                    icon-text: "◈";
+                    label: is-de ? "Notizen" : "Vault";
+                    active: active-tab == 0;
+                    clicked => { root.active-tab = 0; }
+                }
+
+                NavTabButton {
+                    x: parent.width / 3;
+                    y: 1px;
+                    width: parent.width / 3;
+                    height: parent.height - 1px;
+                    icon-text: "✓";
+                    label: is-de ? "Aufgaben" : "Tasks";
+                    badge-count: open-tasks-count;
+                    active: active-tab == 1;
+                    clicked => { root.active-tab = 1; }
+                }
+
+                NavTabButton {
+                    x: (parent.width * 2) / 3;
+                    y: 1px;
+                    width: parent.width / 3;
+                    height: parent.height - 1px;
+                    icon-text: "✦";
+                    label: is-de ? "Einstellungen" : "Settings";
+                    active: active-tab == 2;
+                    clicked => { root.active-tab = 2; }
+                }
+            }
+
+            // Dynamic bottom safe-area / soft-keyboard spacer
+            Rectangle {
+                height: max(root.inset-bottom, root.inset-ime);
+                background: (editor-open || inset-ime > 48px) ? Theme.bg : Theme.nav-bg;
+            }
+        }
+
+        // ============================================================
+        // TASK EDIT MODAL OVERLAY
+        // ============================================================
+        if task-edit-open: Rectangle {
+            width: 100%;
+            height: 100%;
+            background: #000000A6;
+
+            TouchArea {
+                clicked => {
+                    root.task-edit-open = false;
+                    root.close-task-edit();
+                }
+            }
+
+            te-flick := Flickable {
+                x: 16px;
+                y: max(16px, inset-top + 8px);
+                width: parent.width - 32px;
+                height: parent.height - max(16px, inset-top + 8px) - max(16px, max(inset-bottom, inset-ime) + 8px);
+                interactive: true;
+                viewport-width: self.width;
+                viewport-height: max(self.height, te-card.preferred-height);
+
+                te-card := Rectangle {
+                    y: max(0px, (te-flick.height - self.height) / 2);
+                    width: parent.width;
+                    border-radius: 20px;
+                    background: Theme.surface;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    clip: true;
+
+                    TouchArea { /* absorb taps */ }
+
+                    VerticalLayout {
+                        padding: 16px;
+                        spacing: 12px;
+
+                        // Header
+                        HorizontalLayout {
+                            alignment: space-between;
+                            spacing: 8px;
+
+                            Text {
+                                text: is-de ? "Aufgabe bearbeiten" : "Edit Task";
+                                color: Theme.text-primary;
+                                font-size: Theme.fs-heading;
+                                font-weight: 800;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                                overflow: elide;
+                            }
+
+                            IconActionButton {
+                                icon-text: "✕";
+                                a11y-label: is-de ? "Schließen" : "Close";
+                                surface-bg: Theme.surface-alt;
+                                clicked => {
+                                    root.task-edit-open = false;
+                                    root.close-task-edit();
+                                }
+                            }
+                        }
+
+                        // Title
+                        StyledInput {
+                            text <=> root.task-edit-title;
+                            placeholder: is-de ? "Aufgabentitel..." : "Task title...";
+                            a11y-label: is-de ? "Aufgabentitel" : "Task title";
+                            show-clear: false;
+                            accepted => {
+                                if (root.task-edit-title != "") {
+                                    root.save-task-edit();
+                                }
+                            }
+                        }
+
+                        // Priority
+                        VerticalLayout {
+                            spacing: 4px;
+                            Text {
+                                text: is-de ? "Priorität" : "Priority";
+                                color: Theme.text-secondary;
+                                font-size: Theme.fs-small;
+                                font-weight: 700;
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                TagChip {
+                                    horizontal-stretch: 1;
+                                    label: is-de ? "Niedrig" : "Low";
+                                    dot-color: Theme.success;
+                                    active: task-edit-priority == 0;
+                                    clicked => { root.task-edit-priority = 0; }
+                                }
+                                TagChip {
+                                    horizontal-stretch: 1;
+                                    label: is-de ? "Mittel" : "Med";
+                                    dot-color: Theme.warning;
+                                    active: task-edit-priority == 1;
+                                    clicked => { root.task-edit-priority = 1; }
+                                }
+                                TagChip {
+                                    horizontal-stretch: 1;
+                                    label: is-de ? "Hoch" : "High";
+                                    dot-color: Theme.danger;
+                                    active: task-edit-priority == 2;
+                                    clicked => { root.task-edit-priority = 2; }
+                                }
+                            }
+                        }
+
+                        // Category
+                        VerticalLayout {
+                            spacing: 4px;
+                            Text {
+                                text: is-de ? "Kategorie" : "Category";
+                                color: Theme.text-secondary;
+                                font-size: Theme.fs-small;
+                                font-weight: 700;
+                            }
+                            Flickable {
+                                height: Theme.touch-min;
+                                interactive: true;
+                                viewport-height: self.height;
+                                viewport-width: max(self.width, te-cats-row.preferred-width);
+
+                                te-cats-row := HorizontalLayout {
+                                    height: parent.height;
+                                    spacing: 6px;
+                                    for cat[idx] in categories: TagChip {
+                                        label: cat.name;
+                                        dot-color: cat.color;
+                                        active: task-edit-category-idx == idx;
+                                        clicked => { root.task-edit-category-idx = idx; }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Due date & time via Calendar picker
+                        VerticalLayout {
+                            spacing: 4px;
+                            Text {
+                                text: is-de ? "Termin & Erinnerung" : "Schedule & Reminder";
+                                color: Theme.text-secondary;
+                                font-size: Theme.fs-small;
+                                font-weight: 700;
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                ActionPill {
+                                    horizontal-stretch: 1;
+                                    label: task-edit-due-label != ""
+                                        ? ("📅 " + task-edit-due-label)
+                                        : (is-de ? "📅 Datum & Uhrzeit wählen" : "📅 Pick date & time");
+                                    clicked => { root.open-task-edit-calendar(); }
+                                }
+                                if task-edit-due-label != "": IconActionButton {
+                                    icon-text: "✕";
+                                    a11y-label: is-de ? "Termin entfernen" : "Clear due date";
+                                    surface-bg: Theme.surface-alt;
+                                    clicked => { root.clear-task-edit-due(); }
+                                }
+                            }
+                        }
+
+                        // Reminder lead time
+                        VerticalLayout {
+                            spacing: 4px;
+                            Text {
+                                text: is-de ? "Vorlaufzeit" : "Reminder Lead Time";
+                                color: Theme.text-secondary;
+                                font-size: Theme.fs-small;
+                                font-weight: 700;
+                            }
+                            Flickable {
+                                height: Theme.touch-min;
+                                interactive: true;
+                                viewport-height: self.height;
+                                viewport-width: max(self.width, te-lead-row.preferred-width);
+
+                                te-lead-row := HorizontalLayout {
+                                    height: parent.height;
+                                    spacing: 6px;
+
+                                    TagChip {
+                                        label: is-de ? "Aus" : "Off";
+                                        show-dot: false;
+                                        active: task-edit-lead-min < 0;
+                                        clicked => { root.task-edit-lead-min = -1; }
+                                    }
+                                    TagChip {
+                                        label: is-de ? "Pünktlich" : "At time";
+                                        show-dot: false;
+                                        active: task-edit-lead-min == 0;
+                                        clicked => { root.task-edit-lead-min = 0; }
+                                    }
+                                    TagChip {
+                                        label: is-de ? "5 Min" : "5m";
+                                        show-dot: false;
+                                        active: task-edit-lead-min == 5;
+                                        clicked => { root.task-edit-lead-min = 5; }
+                                    }
+                                    TagChip {
+                                        label: is-de ? "10 Min" : "10m";
+                                        show-dot: false;
+                                        active: task-edit-lead-min == 10;
+                                        clicked => { root.task-edit-lead-min = 10; }
+                                    }
+                                    TagChip {
+                                        label: is-de ? "30 Min" : "30m";
+                                        show-dot: false;
+                                        active: task-edit-lead-min == 30;
+                                        clicked => { root.task-edit-lead-min = 30; }
+                                    }
+                                    TagChip {
+                                        label: is-de ? "1 Std" : "1h";
+                                        show-dot: false;
+                                        active: task-edit-lead-min == 60;
+                                        clicked => { root.task-edit-lead-min = 60; }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Alarm toggle
+                        ToggleSwitchRow {
+                            label: is-de ? "⏰ Wecker-Alarm (Vollbild)" : "⏰ Ringing Alarm (Full-Screen)";
+                            subtitle: is-de ? "Klingelt laut auch auf dem Sperrbildschirm" : "Rings loudly even on lock screen";
+                            checked <=> root.task-edit-is-alarm;
+                            enabled: task-edit-lead-min >= 0;
+                        }
+
+                        // Recurrence (0..3)
+                        VerticalLayout {
+                            spacing: 4px;
+                            Text {
+                                text: is-de ? "Wiederholung" : "Repeat";
+                                color: Theme.text-secondary;
+                                font-size: Theme.fs-small;
+                                font-weight: 700;
+                            }
+                            Flickable {
+                                height: Theme.touch-min;
+                                interactive: true;
+                                viewport-height: self.height;
+                                viewport-width: max(self.width, te-rec-row.preferred-width);
+
+                                te-rec-row := HorizontalLayout {
+                                    height: parent.height;
+                                    spacing: 6px;
+
+                                    TagChip {
+                                        label: is-de ? "Keine" : "None";
+                                        show-dot: false;
+                                        active: task-edit-recurrence == 0;
+                                        clicked => { root.task-edit-recurrence = 0; }
+                                    }
+                                    TagChip {
+                                        label: is-de ? "Täglich" : "Daily";
+                                        show-dot: false;
+                                        active: task-edit-recurrence == 1;
+                                        clicked => { root.task-edit-recurrence = 1; }
+                                    }
+                                    TagChip {
+                                        label: is-de ? "Wöchentlich" : "Weekly";
+                                        show-dot: false;
+                                        active: task-edit-recurrence == 2;
+                                        clicked => { root.task-edit-recurrence = 2; }
+                                    }
+                                    TagChip {
+                                        label: is-de ? "Monatlich" : "Monthly";
+                                        show-dot: false;
+                                        active: task-edit-recurrence == 3;
+                                        clicked => { root.task-edit-recurrence = 3; }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Actions
+                        HorizontalLayout {
+                            spacing: 8px;
+
+                            ActionPill {
+                                horizontal-stretch: 1;
+                                label: is-de ? "Abbrechen" : "Cancel";
+                                clicked => {
+                                    root.task-edit-open = false;
+                                    root.close-task-edit();
+                                }
+                            }
+
+                            ActionPill {
+                                horizontal-stretch: 1;
+                                label: is-de ? "Speichern" : "Save";
+                                primary: true;
+                                enabled: task-edit-title != "";
+                                clicked => { root.save-task-edit(); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ============================================================
+        // TRASH (PAPIERKORB) MODAL OVERLAY
+        // ============================================================
+        if trash-open: Rectangle {
+            width: 100%;
+            height: 100%;
+            background: #000000A6;
+
+            TouchArea {
+                clicked => {
+                    root.trash-open = false;
+                    root.close-trash();
+                }
+            }
+
+            Rectangle {
+                x: 16px;
+                y: max(16px, inset-top + 8px);
+                width: parent.width - 32px;
+                height: parent.height - max(16px, inset-top + 8px) - max(16px, max(inset-bottom, inset-ime) + 8px);
+                border-radius: 20px;
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: Theme.border;
+                clip: true;
+
+                TouchArea { /* absorb taps */ }
+
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 12px;
+
+                    HorizontalLayout {
+                        alignment: space-between;
+                        spacing: 8px;
+
+                        Text {
+                            text: (is-de ? "🗑 Papierkorb (" : "🗑 Trash (") + trash-items.length + ")";
+                            color: Theme.text-primary;
+                            font-size: Theme.fs-heading;
+                            font-weight: 800;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            overflow: elide;
+                        }
+
+                        if trash-items.length > 0: ActionPill {
+                            label: is-de ? "Leeren" : "Empty";
+                            danger: true;
+                            clicked => { root.confirm-empty-trash-open = true; }
+                        }
+
+                        IconActionButton {
+                            icon-text: "✕";
+                            a11y-label: is-de ? "Papierkorb schließen" : "Close trash";
+                            surface-bg: Theme.surface-alt;
+                            clicked => {
+                                root.trash-open = false;
+                                root.close-trash();
+                            }
+                        }
+                    }
+
+                    Flickable {
+                        vertical-stretch: 1;
+                        interactive: true;
+                        viewport-width: self.width;
+                        viewport-height: trash-col.preferred-height;
+
+                        trash-col := VerticalLayout {
+                            width: parent.width;
+                            spacing: 8px;
+
+                            if trash-items.length == 0: Rectangle {
+                                height: 110px;
+                                border-radius: 14px;
+                                background: Theme.surface-alt;
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    padding: 16px;
+                                    spacing: 4px;
+
+                                    Text {
+                                        text: is-de ? "Papierkorb ist leer" : "Trash is empty";
+                                        color: Theme.text-primary;
+                                        font-size: Theme.fs-heading;
+                                        font-weight: 700;
+                                        horizontal-alignment: center;
+                                    }
+                                    Text {
+                                        text: is-de ? "Gelöschte Notizen & Aufgaben erscheinen hier." : "Deleted notes & tasks appear here.";
+                                        color: Theme.text-muted;
+                                        font-size: Theme.fs-small;
+                                        horizontal-alignment: center;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+
+                            for item in trash-items: Rectangle {
+                                border-radius: 14px;
+                                background: Theme.surface-alt;
+                                clip: true;
+
+                                HorizontalLayout {
+                                    spacing: 0px;
+
+                                    Rectangle {
+                                        width: 4px;
+                                        background: item.category-color;
+                                    }
+
+                                    HorizontalLayout {
+                                        horizontal-stretch: 1;
+                                        padding: 10px;
+                                        spacing: 6px;
+
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                            alignment: center;
+                                            spacing: 3px;
+
+                                            Text {
+                                                text: (item.is-note ? "📝 " : "✓ ") + item.title;
+                                                color: Theme.text-primary;
+                                                font-size: Theme.fs-body;
+                                                font-weight: 700;
+                                                overflow: elide;
+                                            }
+                                            Text {
+                                                text: item.subtitle != ""
+                                                    ? (item.subtitle + " · " + item.deleted-label)
+                                                    : item.deleted-label;
+                                                color: Theme.text-muted;
+                                                font-size: Theme.fs-caption;
+                                                overflow: elide;
+                                            }
+                                        }
+
+                                        IconActionButton {
+                                            icon-text: "↩";
+                                            primary: true;
+                                            a11y-label: (is-de ? "Wiederherstellen: " : "Restore: ") + item.title;
+                                            clicked => { root.restore-trash-item(item.is-note, item.id); }
+                                        }
+
+                                        IconActionButton {
+                                            icon-text: "✕";
+                                            danger: true;
+                                            a11y-label: (is-de ? "Endgültig löschen: " : "Delete permanently: ") + item.title;
+                                            clicked => { root.purge-trash-item(item.is-note, item.id); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ============================================================
+        // SECURITY PASSPHRASE MODAL (SET / CHANGE / DISABLE LOCK)
+        // ============================================================
+        if security-modal-open: Rectangle {
+            width: 100%;
+            height: 100%;
+            background: #000000A6;
+
+            TouchArea {
+                clicked => { root.security-modal-open = false; }
+            }
+
+            sec-flick := Flickable {
+                x: 20px;
+                y: max(16px, inset-top + 8px);
+                width: parent.width - 40px;
+                height: parent.height - max(16px, inset-top + 8px) - max(16px, max(inset-bottom, inset-ime) + 8px);
+                interactive: true;
+                viewport-width: self.width;
+                viewport-height: max(self.height, sec-card.preferred-height);
+
+                sec-card := Rectangle {
+                    y: max(0px, (sec-flick.height - self.height) / 2);
+                    width: parent.width;
+                    border-radius: 20px;
+                    background: Theme.surface;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    clip: true;
+
+                    TouchArea { /* absorb taps */ }
+
+                    VerticalLayout {
+                        padding: 18px;
+                        spacing: 12px;
+
+                        Text {
+                            text: security-modal-mode == 0 ? (is-de ? "Passwort festlegen" : "Set Vault Passphrase")
+                                : security-modal-mode == 1 ? (is-de ? "Passwort ändern" : "Change Passphrase")
+                                : (is-de ? "Sperre entfernen" : "Remove Vault Lock");
+                            color: Theme.text-primary;
+                            font-size: Theme.fs-heading;
+                            font-weight: 800;
+                        }
+
+                        if security-modal-mode != 0: StyledInput {
+                            text <=> root.sec-old-password;
+                            placeholder: is-de ? "Aktuelles Passwort..." : "Current passphrase...";
+                            a11y-label: is-de ? "Aktuelles Passwort" : "Current passphrase";
+                            is-password: true;
+                            allow-toggle-password: true;
+                            show-clear: false;
+                        }
+
+                        if security-modal-mode != 2: StyledInput {
+                            text <=> root.sec-new-password;
+                            placeholder: is-de ? "Neues Passwort (mind. 4 Zeichen)..." : "New passphrase (min 4 chars)...";
+                            a11y-label: is-de ? "Neues Passwort" : "New passphrase";
+                            is-password: true;
+                            allow-toggle-password: true;
+                            show-clear: false;
+                        }
+
+                        if security-modal-mode != 2: StyledInput {
+                            text <=> root.sec-confirm-password;
+                            placeholder: is-de ? "Passwort bestätigen..." : "Confirm passphrase...";
+                            a11y-label: is-de ? "Passwort bestätigen" : "Confirm passphrase";
+                            is-password: true;
+                            allow-toggle-password: true;
+                            show-clear: false;
+                        }
+
+                        if sec-local-error != "": Text {
+                            text: sec-local-error;
+                            color: Theme.danger;
+                            font-size: Theme.fs-small;
+                            font-weight: 700;
+                            wrap: word-wrap;
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+
+                            ActionPill {
+                                horizontal-stretch: 1;
+                                label: is-de ? "Abbrechen" : "Cancel";
+                                clicked => { root.security-modal-open = false; }
+                            }
+
+                            ActionPill {
+                                horizontal-stretch: 1;
+                                label: security-modal-mode == 2
+                                    ? (is-de ? "Entfernen" : "Remove")
+                                    : (is-de ? "Speichern" : "Save");
+                                primary: security-modal-mode != 2;
+                                danger: security-modal-mode == 2;
+                                clicked => {
+                                    if (root.security-modal-mode == 2) {
+                                        if (root.sec-old-password == "") {
+                                            root.sec-local-error = is-de ? "Bitte aktuelles Passwort eingeben." : "Please enter current passphrase.";
+                                        } else {
+                                            root.sec-local-error = "";
+                                            root.security-modal-open = false;
+                                            root.disable-vault-lock(root.sec-old-password);
+                                        }
+                                    } else {
+                                        if (root.sec-new-password == "" || root.sec-new-password != root.sec-confirm-password) {
+                                            root.sec-local-error = is-de ? "Passwörter stimmen nicht überein oder sind leer." : "Passphrases do not match or are empty.";
+                                        } else if (root.security-modal-mode == 1 && root.sec-old-password == "") {
+                                            root.sec-local-error = is-de ? "Bitte aktuelles Passwort eingeben." : "Please enter current passphrase.";
+                                        } else {
+                                            root.sec-local-error = "";
+                                            root.security-modal-open = false;
+                                            if (root.security-modal-mode == 0) {
+                                                root.enable-vault-lock(root.sec-new-password);
+                                            } else {
+                                                root.change-vault-passphrase(root.sec-old-password, root.sec-new-password);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ============================================================
+        // CALENDAR & REMINDER PICKER MODAL OVERLAY
+        // ============================================================
+        if cal-picker-open: Rectangle {
+            width: 100%;
+            height: 100%;
+            background: #000000A6;
+
+            TouchArea {
+                clicked => {
+                    root.cal-picker-open = false;
+                    root.cal-cancel();
+                }
+            }
+
+            cal-flick := Flickable {
+                x: 16px;
+                y: max(16px, inset-top + 8px);
+                width: parent.width - 32px;
+                height: parent.height - max(16px, inset-top + 8px) - max(16px, max(inset-bottom, inset-ime) + 8px);
+                interactive: true;
+                viewport-width: self.width;
+                viewport-height: max(self.height, cal-card.preferred-height);
+
+                cal-card := Rectangle {
+                    y: max(0px, (cal-flick.height - self.height) / 2);
+                    width: parent.width;
+                    border-radius: 20px;
+                    background: Theme.surface;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    clip: true;
+
+                    TouchArea { /* absorb taps inside card */ }
+
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 10px;
+
+                        // Header: Title + Close
+                        HorizontalLayout {
+                            alignment: space-between;
+                            spacing: 8px;
+
+                            Text {
+                                text: is-de ? "📅 Termin & Erinnerung" : "📅 Schedule & Reminder";
+                                color: Theme.text-primary;
+                                font-size: Theme.fs-heading;
+                                font-weight: 800;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                                overflow: elide;
+                            }
+
+                            IconActionButton {
+                                icon-text: "✕";
+                                a11y-label: is-de ? "Abbrechen" : "Cancel";
+                                surface-bg: Theme.surface-alt;
+                                clicked => {
+                                    root.cal-picker-open = false;
+                                    root.cal-cancel();
+                                }
+                            }
+                        }
+
+                        // Month navigation
+                        HorizontalLayout {
+                            alignment: space-between;
+                            spacing: 8px;
+
+                            IconActionButton {
+                                icon-text: "‹";
+                                a11y-label: is-de ? "Vorheriger Monat" : "Previous month";
+                                surface-bg: Theme.surface-alt;
+                                clicked => { root.cal-prev-month(); }
+                            }
+
+                            Text {
+                                text: cal-month-label;
+                                color: Theme.text-primary;
+                                font-size: Theme.fs-body;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                                overflow: elide;
+                            }
+
+                            IconActionButton {
+                                icon-text: "›";
+                                a11y-label: is-de ? "Nächster Monat" : "Next month";
+                                surface-bg: Theme.surface-alt;
+                                clicked => { root.cal-next-month(); }
+                            }
+                        }
+
+                        // Weekday header (Mon..Sun)
+                        HorizontalLayout {
+                            spacing: 4px;
+                            for wd in (is-de ? ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"] : ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]): Text {
+                                text: wd;
+                                color: Theme.text-muted;
+                                font-size: Theme.fs-caption;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                        }
+
+                        // 6x7 Calendar grid (>= 44px height for mobile tap comfort)
+                        VerticalLayout {
+                            spacing: 4px;
+                            for row-idx in 6: HorizontalLayout {
+                                spacing: 4px;
+                                for col-idx in 7: Rectangle {
+                                    property <CalendarDayItem> cell: cal-days[row-idx * 7 + col-idx];
+                                    horizontal-stretch: 1;
+                                    height: 44px;
+                                    border-radius: 10px;
+                                    background: cell.is-selected ? Theme.accent
+                                        : day-ta.pressed && cell.in-month ? Theme.border
+                                        : cell.is-today ? Theme.accent-soft
+                                        : transparent;
+                                    border-width: cell.is-today && !cell.is-selected ? 1.5px : 0px;
+                                    border-color: Theme.accent;
+
+                                    accessible-role: button;
+                                    accessible-enabled: cell.in-month;
+                                    accessible-label: cell.day > 0 ? ("" + cell.day) : "";
+                                    accessible-action-default => {
+                                        if (cell.in-month) {
+                                            root.cal-select-day(cell.day);
+                                        }
+                                    }
+
+                                    Text {
+                                        text: cell.day > 0 ? cell.day : "";
+                                        color: cell.is-selected ? Theme.on-accent
+                                             : !cell.in-month ? Theme.text-muted
+                                             : cell.is-today ? Theme.accent-text
+                                             : Theme.text-primary;
+                                        opacity: cell.in-month ? 1.0 : 0.35;
+                                        font-size: Theme.fs-small;
+                                        font-weight: cell.is-selected || cell.is-today ? 800 : 500;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                        accessible-role: none;
+                                    }
+
+                                    day-ta := TouchArea {
+                                        width: 100%;
+                                        height: 100%;
+                                        enabled: cell.in-month;
+                                        clicked => { root.cal-select-day(cell.day); }
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle { height: 1px; background: Theme.border; }
+
+                        // Time picker (Hour : Minute)
+                        VerticalLayout {
+                            spacing: 6px;
+
+                            Text {
+                                text: is-de ? "Uhrzeit" : "Time";
+                                color: Theme.text-secondary;
+                                font-size: Theme.fs-small;
+                                font-weight: 700;
+                            }
+
+                            HorizontalLayout {
+                                alignment: center;
+                                spacing: 4px;
+
+                                IconActionButton {
+                                    icon-text: "−";
+                                    a11y-label: is-de ? "Stunde verringern" : "Decrease hour";
+                                    surface-bg: Theme.surface-alt;
+                                    clicked => { root.cal-adjust-hour(-1); }
+                                }
+
+                                Rectangle {
+                                    width: 48px;
+                                    height: 40px;
+                                    y: (parent.height - self.height) / 2;
+                                    border-radius: 10px;
+                                    background: Theme.surface-alt;
+                                    Text {
+                                        text: (cal-hour < 10 ? "0" : "") + cal-hour;
+                                        color: Theme.text-primary;
+                                        font-size: Theme.fs-heading;
+                                        font-weight: 800;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                IconActionButton {
+                                    icon-text: "+";
+                                    a11y-label: is-de ? "Stunde erhöhen" : "Increase hour";
+                                    surface-bg: Theme.surface-alt;
+                                    clicked => { root.cal-adjust-hour(1); }
+                                }
+
+                                Text {
+                                    text: ":";
+                                    color: Theme.text-primary;
+                                    font-size: Theme.fs-heading;
+                                    font-weight: 800;
+                                    vertical-alignment: center;
+                                }
+
+                                IconActionButton {
+                                    icon-text: "−";
+                                    a11y-label: is-de ? "Minuten verringern" : "Decrease minutes";
+                                    surface-bg: Theme.surface-alt;
+                                    clicked => { root.cal-adjust-minute(-5); }
+                                }
+
+                                Rectangle {
+                                    width: 48px;
+                                    height: 40px;
+                                    y: (parent.height - self.height) / 2;
+                                    border-radius: 10px;
+                                    background: Theme.surface-alt;
+                                    Text {
+                                        text: (cal-minute < 10 ? "0" : "") + cal-minute;
+                                        color: Theme.text-primary;
+                                        font-size: Theme.fs-heading;
+                                        font-weight: 800;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                IconActionButton {
+                                    icon-text: "+";
+                                    a11y-label: is-de ? "Minuten erhöhen" : "Increase minutes";
+                                    surface-bg: Theme.surface-alt;
+                                    clicked => { root.cal-adjust-minute(5); }
+                                }
+                            }
+
+                            // Quick time offsets
+                            Flickable {
+                                height: Theme.touch-min;
+                                interactive: true;
+                                viewport-height: self.height;
+                                viewport-width: max(self.width, cal-quick-row.preferred-width);
+
+                                cal-quick-row := HorizontalLayout {
+                                    height: parent.height;
+                                    spacing: 6px;
+
+                                    TagChip {
+                                        label: is-de ? "In 1 Min" : "+1 min";
+                                        show-dot: false;
+                                        clicked => { root.cal-quick-offset(1); }
+                                    }
+                                    TagChip {
+                                        label: is-de ? "In 10 Min" : "+10 min";
+                                        show-dot: false;
+                                        clicked => { root.cal-quick-offset(10); }
+                                    }
+                                    TagChip {
+                                        label: is-de ? "In 30 Min" : "+30 min";
+                                        show-dot: false;
+                                        clicked => { root.cal-quick-offset(30); }
+                                    }
+                                    TagChip {
+                                        label: is-de ? "In 1 Std" : "+1 hour";
+                                        show-dot: false;
+                                        clicked => { root.cal-quick-offset(60); }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Reminder lead time
+                        VerticalLayout {
+                            spacing: 4px;
+
+                            Text {
+                                text: is-de ? "🔔 Erinnerung" : "🔔 Reminder";
+                                color: Theme.text-secondary;
+                                font-size: Theme.fs-small;
+                                font-weight: 700;
+                            }
+
+                            Flickable {
+                                height: Theme.touch-min;
+                                interactive: true;
+                                viewport-height: self.height;
+                                viewport-width: max(self.width, cal-lead-row.preferred-width);
+
+                                cal-lead-row := HorizontalLayout {
+                                    height: parent.height;
+                                    spacing: 6px;
+
+                                    TagChip {
+                                        label: is-de ? "Aus" : "Off";
+                                        show-dot: false;
+                                        active: cal-lead-min < 0;
+                                        clicked => { root.cal-set-lead(-1); }
+                                    }
+                                    TagChip {
+                                        label: is-de ? "Pünktlich" : "At time";
+                                        show-dot: false;
+                                        active: cal-lead-min == 0;
+                                        clicked => { root.cal-set-lead(0); }
+                                    }
+                                    TagChip {
+                                        label: is-de ? "5 Min vorher" : "5m before";
+                                        show-dot: false;
+                                        active: cal-lead-min == 5;
+                                        clicked => { root.cal-set-lead(5); }
+                                    }
+                                    TagChip {
+                                        label: is-de ? "10 Min vorher" : "10m before";
+                                        show-dot: false;
+                                        active: cal-lead-min == 10;
+                                        clicked => { root.cal-set-lead(10); }
+                                    }
+                                    TagChip {
+                                        label: is-de ? "30 Min vorher" : "30m before";
+                                        show-dot: false;
+                                        active: cal-lead-min == 30;
+                                        clicked => { root.cal-set-lead(30); }
+                                    }
+                                    TagChip {
+                                        label: is-de ? "1 Std vorher" : "1h before";
+                                        show-dot: false;
+                                        active: cal-lead-min == 60;
+                                        clicked => { root.cal-set-lead(60); }
+                                    }
+                                }
+                            }
+
+                            if !task-edit-open && new-task-priority == 2 && cal-lead-min >= 0: Text {
+                                text: is-de ? "⏰ Hohe Priorität → Wecker-Alarm" : "⏰ High priority → Ringing alarm";
+                                color: Theme.danger;
+                                font-size: Theme.fs-caption;
+                                font-weight: 700;
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        // Responsive Bottom Action Buttons (never overflows 360dp even in Large font!)
+                        VerticalLayout {
+                            spacing: 6px;
+
+                            if cal-card.width < 360px: ActionPill {
+                                label: is-de ? "Auswahl zurücksetzen" : "Clear Selection";
+                                clicked => { root.cal-clear(); }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+
+                                if cal-card.width >= 360px: ActionPill {
+                                    label: is-de ? "Zurücksetzen" : "Clear";
+                                    clicked => { root.cal-clear(); }
+                                }
+
+                                ActionPill {
+                                    horizontal-stretch: 1;
+                                    label: is-de ? "Abbrechen" : "Cancel";
+                                    clicked => {
+                                        root.cal-picker-open = false;
+                                        root.cal-cancel();
+                                    }
+                                }
+
+                                ActionPill {
+                                    horizontal-stretch: 1;
+                                    label: is-de ? "Übernehmen" : "Apply";
+                                    primary: true;
+                                    clicked => { root.cal-apply(); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ============================================================
+        // CONFIRMATION MODALS (CLEAR DONE / DELETE CATEGORY / EMPTY TRASH)
+        // ============================================================
+        if confirm-clear-done-open: ConfirmModal {
+            open: true;
+            inset-top: root.inset-top;
+            inset-bottom: root.inset-bottom;
+            inset-ime: root.inset-ime;
+            title: is-de ? "Erledigte Aufgaben löschen?" : "Clear completed tasks?";
+            message: is-de
+                ? "Alle erledigten Aufgaben werden in den Papierkorb verschoben."
+                : "All completed tasks will be moved to Trash.";
+            cancel-label: is-de ? "Abbrechen" : "Cancel";
+            confirm-label: is-de ? "Löschen" : "Clear Done";
+            danger: true;
+            cancelled => { root.confirm-clear-done-open = false; }
+            confirmed => {
+                root.confirm-clear-done-open = false;
+                root.clear-completed-tasks();
+            }
+        }
+
+        if confirm-delete-cat-open: ConfirmModal {
+            open: true;
+            inset-top: root.inset-top;
+            inset-bottom: root.inset-bottom;
+            inset-ime: root.inset-ime;
+            title: is-de ? "Kategorie entfernen?" : "Delete category?";
+            message: is-de
+                ? ("'" + root.pending-delete-cat-name + "' wird entfernt. Zugeordnete Einträge wechseln zu Allgemein.")
+                : ("'" + root.pending-delete-cat-name + "' will be removed. Assigned items move to General.");
+            cancel-label: is-de ? "Abbrechen" : "Cancel";
+            confirm-label: is-de ? "Entfernen" : "Delete";
+            danger: true;
+            cancelled => { root.confirm-delete-cat-open = false; }
+            confirmed => {
+                root.confirm-delete-cat-open = false;
+                root.delete-category(root.pending-delete-cat-id);
+            }
+        }
+
+        if confirm-empty-trash-open: ConfirmModal {
+            open: true;
+            inset-top: root.inset-top;
+            inset-bottom: root.inset-bottom;
+            inset-ime: root.inset-ime;
+            title: is-de ? "Papierkorb leeren?" : "Empty Trash?";
+            message: is-de
+                ? "Alle Elemente im Papierkorb werden endgültig gelöscht. Dies kann nicht rückgängig gemacht werden."
+                : "All items in Trash will be permanently deleted. This cannot be undone.";
+            cancel-label: is-de ? "Abbrechen" : "Cancel";
+            confirm-label: is-de ? "Endgültig leeren" : "Empty Trash";
+            danger: true;
+            cancelled => { root.confirm-empty-trash-open = false; }
+            confirmed => {
+                root.confirm-empty-trash-open = false;
+                root.empty-trash();
+            }
+        }
+
+        // ============================================================
+        // FLOATING STATUS / UNDO / ERROR TOAST (ZERO LAYOUT SHIFT)
+        // ============================================================
+        if status-banner != "" && !vault-locked: Rectangle {
+            x: 16px;
+            width: parent.width - 32px;
+            height: max(Theme.touch-min, toast-row.preferred-height + 8px);
+            y: parent.height - max(root.inset-bottom, root.inset-ime)
+                - ((!editor-open && inset-ime <= 48px) ? 68px : 0px)
+                - self.height - 10px;
+            border-radius: 16px;
+            background: status-is-error ? Theme.danger-soft : Theme.surface;
+            border-width: 1.5px;
+            border-color: status-is-error ? Theme.danger : Theme.accent;
+            drop-shadow-blur: 14px;
+            drop-shadow-color: #00000050;
+            drop-shadow-offset-y: 4px;
+            clip: true;
+
+            toast-row := HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 4px;
+                padding-top: 4px;
+                padding-bottom: 4px;
+                spacing: 6px;
+
+                Text {
+                    text: status-is-error ? "⚠" : "✓";
+                    color: status-is-error ? Theme.danger : Theme.accent-text;
+                    font-size: Theme.fs-body;
+                    font-weight: 800;
+                    vertical-alignment: center;
+                }
+
+                Text {
+                    text: status-banner;
+                    color: status-is-error ? Theme.danger : Theme.text-primary;
+                    font-size: Theme.fs-small;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    wrap: word-wrap;
+                }
+
+                if status-action-label != "": ActionPill {
+                    label: status-action-label;
+                    primary: !status-is-error;
+                    danger: status-is-error;
+                    clicked => {
+                        root.status-action();
+                        root.status-banner = "";
+                    }
+                }
+
+                IconActionButton {
+                    icon-text: "✕";
+                    a11y-label: is-de ? "Hinweis schließen" : "Dismiss notification";
+                    danger: status-is-error;
+                    clicked => {
+                        root.status-banner = "";
+                        root.dismiss-status();
+                        root.dismiss-banner();
+                    }
+                }
+            }
+        }
+
+        // ============================================================
+        // FULLSCREEN VAULT LOCK OVERLAY (HIGHEST PRIORITY)
+        // ============================================================
+        if vault-locked: Rectangle {
+            width: 100%;
+            height: 100%;
+            background: Theme.bg;
+
+            TouchArea { /* block all interaction behind lock screen */ }
+
+            lock-flick := Flickable {
+                x: 24px;
+                y: max(16px, inset-top + 8px);
+                width: parent.width - 48px;
+                height: parent.height - max(16px, inset-top + 8px) - max(16px, max(inset-bottom, inset-ime) + 8px);
+                interactive: true;
+                viewport-width: self.width;
+                viewport-height: max(self.height, lock-card.preferred-height);
+
+                lock-card := Rectangle {
+                    y: max(0px, (lock-flick.height - self.height) / 2);
+                    width: parent.width;
+                    border-radius: 24px;
+                    background: Theme.surface;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    clip: true;
+
+                    VerticalLayout {
+                        padding: 22px;
+                        spacing: 14px;
+
+                        Rectangle {
+                            width: 60px;
+                            height: 60px;
+                            border-radius: 30px;
+                            background: Theme.accent-soft;
+                            x: (parent.width - self.width) / 2;
+
+                            Text {
+                                text: "🔒";
+                                font-size: 26px;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        Text {
+                            text: vault-name;
+                            color: Theme.text-primary;
+                            font-size: Theme.fs-title;
+                            font-weight: 800;
+                            horizontal-alignment: center;
+                            overflow: elide;
+                        }
+
+                        Text {
+                            text: is-de ? "Tresor entsperren, um fortzufahren" : "Unlock vault to continue";
+                            color: Theme.text-secondary;
+                            font-size: Theme.fs-body;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+
+                        StyledInput {
+                            text <=> root.lock-password-draft;
+                            placeholder: is-de ? "Passwort eingeben..." : "Enter passphrase...";
+                            a11y-label: is-de ? "Tresor-Passwort" : "Vault passphrase";
+                            is-password: true;
+                            allow-toggle-password: true;
+                            show-clear: false;
+                            accepted(pw) => {
+                                if (pw != "") {
+                                    root.unlock-vault(pw);
+                                }
+                            }
+                        }
+
+                        if vault-lock-error != "": Rectangle {
+                            border-radius: 10px;
+                            background: Theme.danger-soft;
+                            clip: true;
+
+                            VerticalLayout {
+                                padding: 10px;
+                                Text {
+                                    text: vault-lock-error;
+                                    color: Theme.danger;
+                                    font-size: Theme.fs-small;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+
+                        ActionPill {
+                            label: is-de ? "Entsperren" : "Unlock";
+                            primary: true;
+                            enabled: lock-password-draft != "";
+                            clicked => { root.unlock-vault(root.lock-password-draft); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">VaultNotes</string>
+    <string name="shortcut_new_note_short">New Note</string>
+    <string name="shortcut_new_note_long">Create a new note</string>
+    <string name="shortcut_new_task_short">New Task</string>
+    <string name="shortcut_new_task_long">Create a new task</string>
+</resources>

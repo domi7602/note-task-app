@@ -1,0 +1,2 @@
+# Host target x86_64-pc-windows-gnu uses MinGW-w64's default GNU ld.exe on PATH.
+# Do not force -fuse-ld=lld because lld is not required/installed for host unit tests.

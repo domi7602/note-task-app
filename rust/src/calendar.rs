@@ -1,0 +1,466 @@
+//! Pure-Rust calendar date math and localized formatting (no external date crates needed).
+
+use crate::models::TaskRecurrence;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CalCell {
+    pub day: i32,
+    pub in_month: bool,
+    pub is_today: bool,
+    pub is_selected: bool,
+}
+
+pub fn is_leap_year(year: i32) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+}
+
+pub fn days_in_month(year: i32, month: i32) -> i32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if is_leap_year(year) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 30,
+    }
+}
+
+/// Returns weekday where Monday = 0, Tuesday = 1, ..., Sunday = 6.
+pub fn weekday_mon0(year: i32, month: i32, day: i32) -> i32 {
+    const T: [i32; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+    let m = month.clamp(1, 12);
+    let y = if m < 3 { year - 1 } else { year };
+    let sun0 = (y
+        + y.div_euclid(4)
+        - y.div_euclid(100)
+        + y.div_euclid(400)
+        + T[(m - 1) as usize]
+        + day)
+        .rem_euclid(7);
+    (sun0 + 6).rem_euclid(7)
+}
+
+pub fn month_name(month: i32, is_de: bool) -> &'static str {
+    match (month, is_de) {
+        (1, true) => "Januar",
+        (2, true) => "Februar",
+        (3, true) => "März",
+        (4, true) => "April",
+        (5, true) => "Mai",
+        (6, true) => "Juni",
+        (7, true) => "Juli",
+        (8, true) => "August",
+        (9, true) => "September",
+        (10, true) => "Oktober",
+        (11, true) => "November",
+        (12, true) => "Dezember",
+        (1, false) => "January",
+        (2, false) => "February",
+        (3, false) => "March",
+        (4, false) => "April",
+        (5, false) => "May",
+        (6, false) => "June",
+        (7, false) => "July",
+        (8, false) => "August",
+        (9, false) => "September",
+        (10, false) => "October",
+        (11, false) => "November",
+        (12, false) => "December",
+        _ => "",
+    }
+}
+
+/// Builds a 42-cell (6 rows x 7 columns, Mon..Sun) calendar grid.
+pub fn build_month_grid(
+    view_year: i32,
+    view_month: i32,
+    today: (i32, i32, i32),
+    selected: (i32, i32, i32),
+) -> Vec<CalCell> {
+    let first_wd = weekday_mon0(view_year, view_month, 1);
+    let dim = days_in_month(view_year, view_month);
+
+    let (prev_y, prev_m) = if view_month == 1 {
+        (view_year - 1, 12)
+    } else {
+        (view_year, view_month - 1)
+    };
+    let prev_dim = days_in_month(prev_y, prev_m);
+
+    let mut cells = Vec::with_capacity(42);
+    for idx in 0..42 {
+        if idx < first_wd {
+            let d = prev_dim - (first_wd - 1 - idx);
+            cells.push(CalCell {
+                day: d,
+                in_month: false,
+                is_today: false,
+                is_selected: false,
+            });
+        } else if idx < first_wd + dim {
+            let d = idx - first_wd + 1;
+            cells.push(CalCell {
+                day: d,
+                in_month: true,
+                is_today: today == (view_year, view_month, d),
+                is_selected: selected == (view_year, view_month, d),
+            });
+        } else {
+            let d = idx - (first_wd + dim) + 1;
+            cells.push(CalCell {
+                day: d,
+                in_month: false,
+                is_today: false,
+                is_selected: false,
+            });
+        }
+    }
+    cells
+}
+
+/// Adds `delta_days` days to `(year, month, day)`, rolling cleanly across months and years.
+pub fn add_days(mut year: i32, mut month: i32, mut day: i32, delta_days: i32) -> (i32, i32, i32) {
+    day += delta_days;
+    while day > days_in_month(year, month) {
+        day -= days_in_month(year, month);
+        month += 1;
+        if month > 12 {
+            month = 1;
+            year += 1;
+        }
+    }
+    while day < 1 {
+        month -= 1;
+        if month < 1 {
+            month = 12;
+            year -= 1;
+        }
+        day += days_in_month(year, month);
+    }
+    (year, month, day)
+}
+
+/// Adds minutes to a (year, month, day, hour, minute) tuple, rolling over day/month/year.
+pub fn add_minutes(
+    year: i32,
+    month: i32,
+    day: i32,
+    hour: i32,
+    minute: i32,
+    delta_min: i32,
+) -> (i32, i32, i32, i32, i32) {
+    let total_min = hour * 60 + minute + delta_min;
+    let day_carry = total_min.div_euclid(1440);
+    let rem_min = total_min.rem_euclid(1440);
+    let next_hour = rem_min / 60;
+    let next_minute = rem_min % 60;
+
+    let (ny, nm, nd) = add_days(year, month, day, day_carry);
+    (ny, nm, nd, next_hour, next_minute)
+}
+
+fn parse_ascii_u32(part: &str) -> Option<i32> {
+    if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    part.parse::<i32>().ok()
+}
+
+/// Parses and validates a Gregorian calendar date in `"YYYY-MM-DD"` format.
+/// Rejects out-of-range months, days beyond the month's length (including leap years), and extra segments.
+pub fn parse_date_ymd(s: &str) -> Option<(i32, i32, i32)> {
+    let trimmed = s.trim();
+    let mut parts = trimmed.split('-');
+    let y = parse_ascii_u32(parts.next()?)?;
+    let m = parse_ascii_u32(parts.next()?)?;
+    let d = parse_ascii_u32(parts.next()?)?;
+    if parts.next().is_some() {
+        return None;
+    }
+    if !(1..=9999).contains(&y) || !(1..=12).contains(&m) {
+        return None;
+    }
+    let max_d = days_in_month(y, m);
+    if !(1..=max_d).contains(&d) {
+        return None;
+    }
+    Some((y, m, d))
+}
+
+/// Parses and validates a 24-hour clock time in `"HH:MM"` format (`00..=23`, `00..=59`).
+pub fn parse_time_hm(s: &str) -> Option<(i32, i32)> {
+    let trimmed = s.trim();
+    let mut parts = trimmed.split(':');
+    let h = parse_ascii_u32(parts.next()?)?;
+    let m = parse_ascii_u32(parts.next()?)?;
+    if parts.next().is_some() {
+        return None;
+    }
+    if !(0..=23).contains(&h) || !(0..=59).contains(&m) {
+        return None;
+    }
+    Some((h, m))
+}
+
+/// Returns `true` when `due_date` (and optional `due_time` on the same day) is strictly in the past
+/// compared to `(today_y, today_m, today_d, now_h, now_m)`.
+pub fn is_overdue(
+    due_date: &str,
+    due_time: &str,
+    today_y: i32,
+    today_m: i32,
+    today_d: i32,
+    now_h: i32,
+    now_m: i32,
+) -> bool {
+    let Some((dy, dm, dd)) = parse_date_ymd(due_date) else {
+        return false;
+    };
+    match (dy, dm, dd).cmp(&(today_y, today_m, today_d)) {
+        std::cmp::Ordering::Less => true,
+        std::cmp::Ordering::Greater => false,
+        std::cmp::Ordering::Equal => {
+            if let Some((dh, dmin)) = parse_time_hm(due_time) {
+                (dh, dmin) < (now_h, now_m)
+            } else {
+                false
+            }
+        }
+    }
+}
+
+/// Computes the next `"YYYY-MM-DD"` occurrence for a recurring task.
+/// Monthly recurrence clamps to the target month's end (e.g., Jan 31 -> Feb 28/29).
+pub fn next_occurrence(due_date: &str, recurrence: TaskRecurrence) -> Option<String> {
+    if recurrence == TaskRecurrence::None {
+        return None;
+    }
+    let (y, m, d) = parse_date_ymd(due_date)?;
+    let (ny, nm, nd) = match recurrence {
+        TaskRecurrence::None => return None,
+        TaskRecurrence::Daily => add_days(y, m, d, 1),
+        TaskRecurrence::Weekly => add_days(y, m, d, 7),
+        TaskRecurrence::Monthly => {
+            let (ty, tm) = if m == 12 { (y + 1, 1) } else { (y, m + 1) };
+            let td = d.min(days_in_month(ty, tm));
+            (ty, tm, td)
+        }
+    };
+    Some(format!("{ny:04}-{nm:02}-{nd:02}"))
+}
+
+pub fn format_due_short(
+    year: i32,
+    month: i32,
+    day: i32,
+    hour: i32,
+    minute: i32,
+    today: (i32, i32, i32),
+    is_de: bool,
+) -> String {
+    let date_part = if (year, month, day) == today {
+        if is_de {
+            "Heute".to_string()
+        } else {
+            "Today".to_string()
+        }
+    } else {
+        let tomorrow = add_minutes(today.0, today.1, today.2, 12, 0, 1440);
+        if (year, month, day) == (tomorrow.0, tomorrow.1, tomorrow.2) {
+            if is_de {
+                "Morgen".to_string()
+            } else {
+                "Tomorrow".to_string()
+            }
+        } else {
+            format!("{day:02}.{month:02}.")
+        }
+    };
+    format!("{date_part} {hour:02}:{minute:02}")
+}
+
+pub fn format_reminder_badge(lead_min: i32, is_de: bool) -> String {
+    if lead_min < 0 {
+        return String::new();
+    }
+    if lead_min == 0 {
+        if is_de {
+            "🔔 Pünktlich".to_string()
+        } else {
+            "🔔 On time".to_string()
+        }
+    } else if lead_min >= 60 && lead_min % 60 == 0 {
+        let h = lead_min / 60;
+        if is_de {
+            format!("🔔 -{h} Std")
+        } else {
+            format!("🔔 -{h}h")
+        }
+    } else {
+        format!("🔔 -{lead_min}m")
+    }
+}
+
+/// Formats a Unix timestamp (seconds) relative to `now_ts` in English or German.
+pub fn format_relative_ts(ts: i64, now_ts: i64, is_de: bool) -> String {
+    if ts <= 0 {
+        return if is_de {
+            "Heute".to_string()
+        } else {
+            "Today".to_string()
+        };
+    }
+    let diff = now_ts.saturating_sub(ts);
+    if diff < 60 {
+        if is_de {
+            "Gerade eben".to_string()
+        } else {
+            "Just now".to_string()
+        }
+    } else if diff < 3600 {
+        let mins = diff / 60;
+        if is_de {
+            format!("vor {mins} Min.")
+        } else {
+            format!("{mins}m ago")
+        }
+    } else if diff < 86_400 {
+        let hours = diff / 3600;
+        if is_de {
+            format!("vor {hours} Std.")
+        } else {
+            format!("{hours}h ago")
+        }
+    } else if diff < 172_800 {
+        if is_de {
+            "Gestern".to_string()
+        } else {
+            "Yesterday".to_string()
+        }
+    } else {
+        let days = diff / 86_400;
+        if is_de {
+            format!("vor {days} T.")
+        } else {
+            format!("{days}d ago")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_leap_years_and_days_in_month() {
+        assert!(is_leap_year(2024));
+        assert!(is_leap_year(2000));
+        assert!(!is_leap_year(1900));
+        assert!(!is_leap_year(2026));
+        assert_eq!(days_in_month(2024, 2), 29);
+        assert_eq!(days_in_month(2026, 2), 28);
+        assert_eq!(days_in_month(2026, 4), 30);
+        assert_eq!(days_in_month(2026, 12), 31);
+    }
+
+    #[test]
+    fn test_weekday_mon0_non_negative() {
+        // 2026-11-21 is Saturday -> 5
+        assert_eq!(weekday_mon0(2026, 11, 21), 5);
+        // 2026-11-22 is Sunday -> 6
+        assert_eq!(weekday_mon0(2026, 11, 22), 6);
+        // 2026-11-23 is Monday -> 0
+        assert_eq!(weekday_mon0(2026, 11, 23), 0);
+        // Negative / ancient years stay in 0..=6
+        for y in [-100, -1, 0, 1] {
+            let wd = weekday_mon0(y, 1, 1);
+            assert!((0..7).contains(&wd));
+        }
+    }
+
+    #[test]
+    fn test_parse_date_and_time_validation() {
+        assert_eq!(parse_date_ymd("2024-02-29"), Some((2024, 2, 29)));
+        assert_eq!(parse_date_ymd("2026-02-29"), None);
+        assert_eq!(parse_date_ymd("2026-04-31"), None);
+        assert_eq!(parse_date_ymd("2026-13-01"), None);
+        assert_eq!(parse_date_ymd("2026-00-10"), None);
+        assert_eq!(parse_date_ymd("2026-01-00"), None);
+        assert_eq!(parse_date_ymd("0000-01-01"), None);
+        assert_eq!(parse_date_ymd("-2026-01-01"), None);
+        assert_eq!(parse_date_ymd("2026-11-21-01"), None);
+
+        assert_eq!(parse_time_hm("00:00"), Some((0, 0)));
+        assert_eq!(parse_time_hm("23:59"), Some((23, 59)));
+        assert_eq!(parse_time_hm("24:00"), None);
+        assert_eq!(parse_time_hm("12:60"), None);
+        assert_eq!(parse_time_hm("-1:30"), None);
+        assert_eq!(parse_time_hm("12:30:00"), None);
+    }
+
+    #[test]
+    fn test_is_overdue() {
+        assert!(is_overdue("2026-11-20", "23:59", 2026, 11, 21, 10, 0));
+        assert!(is_overdue("2026-11-20", "", 2026, 11, 21, 10, 0));
+        assert!(is_overdue("2026-11-21", "09:59", 2026, 11, 21, 10, 0));
+        assert!(!is_overdue("2026-11-21", "10:00", 2026, 11, 21, 10, 0));
+        assert!(!is_overdue("2026-11-21", "", 2026, 11, 21, 23, 59));
+        assert!(!is_overdue("2026-11-22", "08:00", 2026, 11, 21, 23, 59));
+        assert!(!is_overdue("", "", 2026, 11, 21, 12, 0));
+    }
+
+    #[test]
+    fn test_next_occurrence() {
+        assert_eq!(next_occurrence("2026-11-21", TaskRecurrence::None), None);
+        assert_eq!(
+            next_occurrence("2026-12-31", TaskRecurrence::Daily),
+            Some("2027-01-01".to_string())
+        );
+        assert_eq!(
+            next_occurrence("2026-11-28", TaskRecurrence::Weekly),
+            Some("2026-12-05".to_string())
+        );
+        // Month-end clamping across leap and non-leap February and 30-day months
+        assert_eq!(
+            next_occurrence("2026-01-31", TaskRecurrence::Monthly),
+            Some("2026-02-28".to_string())
+        );
+        assert_eq!(
+            next_occurrence("2024-01-31", TaskRecurrence::Monthly),
+            Some("2024-02-29".to_string())
+        );
+        assert_eq!(
+            next_occurrence("2026-03-31", TaskRecurrence::Monthly),
+            Some("2026-04-30".to_string())
+        );
+        assert_eq!(
+            next_occurrence("2026-12-15", TaskRecurrence::Monthly),
+            Some("2027-01-15".to_string())
+        );
+        assert_eq!(next_occurrence("invalid", TaskRecurrence::Daily), None);
+    }
+
+    #[test]
+    fn test_add_minutes_and_grid() {
+        assert_eq!(add_minutes(2026, 12, 31, 23, 45, 30), (2027, 1, 1, 0, 15));
+        assert_eq!(add_minutes(2026, 1, 1, 0, 10, -30), (2025, 12, 31, 23, 40));
+        let grid = build_month_grid(2026, 11, (2026, 11, 21), (2026, 11, 21));
+        assert_eq!(grid.len(), 42);
+        assert_eq!(grid.iter().filter(|c| c.in_month).count(), 30);
+        assert_eq!(grid.iter().filter(|c| c.is_today).count(), 1);
+    }
+
+    #[test]
+    fn test_format_relative_ts() {
+        assert_eq!(format_relative_ts(1000, 1020, false), "Just now");
+        assert_eq!(format_relative_ts(1000, 1020, true), "Gerade eben");
+        assert_eq!(format_relative_ts(1000, 1300, false), "5m ago");
+        assert_eq!(format_relative_ts(1000, 1300, true), "vor 5 Min.");
+        assert_eq!(format_relative_ts(1000, 8200, false), "2h ago");
+        assert_eq!(format_relative_ts(1000, 101_000, true), "Gestern");
+    }
+}

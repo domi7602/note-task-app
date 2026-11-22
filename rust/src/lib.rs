@@ -1,0 +1,5138 @@
+pub mod android_bridge;
+pub mod calendar;
+pub mod crypto;
+pub mod db;
+pub mod models;
+pub mod vault;
+
+use crate::crypto::CryptoError;
+use crate::db::{VaultDb, VaultError};
+use crate::models::{
+    parse_hex_color, AppSettings, BlockKind, Category, MarkdownBlock, Note, Priority, TaskFilter,
+    TaskItem, TaskRecurrence, TextSegment,
+};
+use crate::vault::{
+    extract_markdown_todos, extract_tags, extract_wikilinks, filter_notes, filter_tasks,
+    make_snippet, parse_markdown_blocks, toggle_markdown_checkbox,
+};
+use slint::{Color, ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+slint::include_modules!();
+
+const SWATCH_HEXES: [&str; 6] = [
+    "#9B7EDE", // Obsidian Violet
+    "#3B82F6", // Ocean Blue
+    "#10B981", // Emerald
+    "#F59E0B", // Amber
+    "#EC4899", // Rose
+    "#06B6D4", // Cyan
+];
+
+const KV_ACTIVE_TAB: &str = "ui.active_tab";
+const KV_COMPACT_NOTES: &str = "ui.compact_notes";
+const KV_NOTE_SORT_ALPHA: &str = "ui.note_sort_alpha";
+const KV_TASK_FILTER: &str = "ui.task_filter";
+const KV_TASK_CATEGORY_ID: &str = "ui.task_category_id";
+
+fn now_unix_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(1)
+}
+
+fn color_from_hex(hex: &str) -> Color {
+    let (r, g, b) = parse_hex_color(hex);
+    Color::from_rgb_u8(r, g, b)
+}
+
+fn localize_updated_at(val: &str, is_de: bool) -> String {
+    if !is_de {
+        return val.to_string();
+    }
+    match val {
+        "Just now" => "Gerade eben".to_string(),
+        "Today" => "Heute".to_string(),
+        "Edited" => "Bearbeitet".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn localize_due_label(val: &str, is_de: bool) -> String {
+    if !is_de {
+        return val.to_string();
+    }
+    match val {
+        "Today" => "Heute".to_string(),
+        "Tomorrow" => "Morgen".to_string(),
+        "This Week" => "Diese Woche".to_string(),
+        "Done" => "Erledigt".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn localize_category_name(name: &str, is_de: bool) -> String {
+    if !is_de {
+        return name.to_string();
+    }
+    match name {
+        "General" => "Allgemein".to_string(),
+        "Work" => "Arbeit".to_string(),
+        "Ideas" => "Ideen".to_string(),
+        "Personal" => "Privat".to_string(),
+        "Projects" => "Projekte".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn localize_vault_name(name: &str, is_de: bool) -> String {
+    if is_de && name == "My Vault" {
+        "Mein Notizbuch".to_string()
+    } else if !is_de && name == "Mein Notizbuch" {
+        "My Vault".to_string()
+    } else {
+        name.to_string()
+    }
+}
+
+fn format_vault_error(err: &VaultError, is_de: bool) -> String {
+    match err {
+        VaultError::VaultLocked => {
+            if is_de {
+                "Tresor ist gesperrt — bitte zuerst entsperren".to_string()
+            } else {
+                "Vault is locked — please unlock first".to_string()
+            }
+        }
+        VaultError::Crypto(CryptoError::InvalidPassphrase) => {
+            if is_de {
+                "Falsches Passwort".to_string()
+            } else {
+                "Incorrect passphrase".to_string()
+            }
+        }
+        VaultError::Crypto(ce) => {
+            if is_de {
+                format!("Verschlüsselungsfehler: {ce}")
+            } else {
+                format!("Encryption error: {ce}")
+            }
+        }
+        VaultError::NotFound(_) => {
+            if is_de {
+                "Eintrag nicht gefunden".to_string()
+            } else {
+                "Item not found".to_string()
+            }
+        }
+        VaultError::Json(_) => {
+            if is_de {
+                "Ungültiges Backup-JSON-Format".to_string()
+            } else {
+                "Invalid backup JSON format".to_string()
+            }
+        }
+        VaultError::InvalidInput(msg) => {
+            if is_de {
+                format!("Ungültige Eingabe: {msg}")
+            } else {
+                format!("Invalid input: {msg}")
+            }
+        }
+        VaultError::Sql(e) => {
+            if is_de {
+                format!("Datenbankfehler: {e}")
+            } else {
+                format!("Database error: {e}")
+            }
+        }
+    }
+}
+
+fn db_unavailable_msg(is_de: bool) -> String {
+    if is_de {
+        "Datenbank nicht verfügbar".to_string()
+    } else {
+        "Database unavailable".to_string()
+    }
+}
+
+fn reminder_not_scheduled_msg(is_de: bool) -> String {
+    if is_de {
+        "Aufgabe gespeichert — Erinnerung konnte nicht geplant werden (Zeit liegt in der Vergangenheit oder Berechtigung fehlt)".to_string()
+    } else {
+        "Task saved — reminder could not be scheduled (time in the past or permission missing)".to_string()
+    }
+}
+
+fn blocks_to_preview_data(blocks: &[MarkdownBlock]) -> Vec<MarkdownBlockData> {
+    blocks
+        .iter()
+        .map(|block| {
+            let (kind, level, checked, line_idx, fallback_text) = match &block.kind {
+                BlockKind::Paragraph { text } => (0, 0, false, -1, text.as_str()),
+                BlockKind::Heading { level, text } => (1, (*level as i32).clamp(1, 3), false, -1, text.as_str()),
+                BlockKind::Bullet { text } => (2, 0, false, -1, text.as_str()),
+                BlockKind::Numbered { number, text } => (3, *number as i32, false, -1, text.as_str()),
+                BlockKind::Checkbox {
+                    line_idx,
+                    checked,
+                    text,
+                } => (4, 0, *checked, *line_idx as i32, text.as_str()),
+                BlockKind::Quote { text } => (5, 0, false, -1, text.as_str()),
+                BlockKind::Code { code, .. } => (6, 0, false, -1, code.as_str()),
+            };
+
+            let display_text = if matches!(block.kind, BlockKind::Code { .. }) || block.segments.is_empty() {
+                fallback_text.to_string()
+            } else {
+                let mut out = String::new();
+                for seg in &block.segments {
+                    match seg {
+                        TextSegment::Plain(p) => out.push_str(p),
+                        TextSegment::WikiLink { display, .. } => out.push_str(display),
+                    }
+                }
+                out
+            };
+
+            let links: Vec<SharedString> = block
+                .wikilinks()
+                .into_iter()
+                .map(SharedString::from)
+                .collect();
+
+            MarkdownBlockData {
+                kind,
+                level,
+                text: SharedString::from(display_text),
+                checked,
+                line_idx,
+                links: ModelRc::new(VecModel::from(links)),
+            }
+        })
+        .collect()
+}
+
+fn compute_outgoing_links(notes: &[Note], content: &str) -> Vec<(String, bool, i32)> {
+    extract_wikilinks(content)
+        .into_iter()
+        .map(|link_title| {
+            let link_lower = link_title.to_lowercase();
+            let target = notes.iter().find(|n| n.title.to_lowercase() == link_lower);
+            (
+                link_title,
+                target.is_some(),
+                target.map(|n| n.id as i32).unwrap_or(-1),
+            )
+        })
+        .collect()
+}
+
+fn collect_note_tags(explicit_tags: &[String], content: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for t in explicit_tags
+        .iter()
+        .cloned()
+        .chain(extract_tags(content).into_iter())
+    {
+        let clean = t.trim().trim_start_matches('#');
+        if !clean.is_empty() && seen.insert(clean.to_lowercase()) {
+            out.push(clean.to_string());
+        }
+    }
+    out
+}
+
+fn extract_shared_note_title(shared: &str, is_de: bool) -> String {
+    for raw_line in shared.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
+        if (1..=6).contains(&hashes) {
+            let after = trimmed[hashes..].trim();
+            if !after.is_empty() {
+                return after.chars().take(80).collect();
+            }
+        }
+        let preview: String = trimmed.chars().take(48).collect();
+        if !preview.is_empty() {
+            return preview;
+        }
+    }
+    if is_de {
+        "Geteilte Notiz".to_string()
+    } else {
+        "Shared Note".to_string()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ToastRequest {
+    text: String,
+    is_error: bool,
+    action_label: String,
+    seq: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum UndoAction {
+    RestoreNote(i64),
+    RestoreTask(i64),
+    RestoreTasks(Vec<i64>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CalendarTarget {
+    QuickAdd,
+    TaskEdit,
+}
+
+#[derive(Debug, Clone)]
+struct QuickSchedule {
+    year: i32,
+    month: i32,
+    day: i32,
+    hour: i32,
+    minute: i32,
+    lead_min: i32,
+}
+
+#[derive(Debug, Clone)]
+struct CalendarSnapshot {
+    target: CalendarTarget,
+    cal_view_year: i32,
+    cal_view_month: i32,
+    cal_sel_year: i32,
+    cal_sel_month: i32,
+    cal_sel_day: i32,
+    cal_hour: i32,
+    cal_minute: i32,
+    cal_lead_min: i32,
+    cal_selection_cleared: bool,
+    quick_schedule: Option<QuickSchedule>,
+    task_edit_due_date: String,
+    task_edit_due_time: String,
+    task_edit_due_label_raw: String,
+    task_edit_due_label_display: String,
+    task_edit_lead_min: i32,
+    task_edit_is_alarm: bool,
+}
+
+#[derive(Debug, Clone)]
+struct CalendarUiSnapshot {
+    month_label: String,
+    days: Vec<calendar::CalCell>,
+    cal_hour: i32,
+    cal_minute: i32,
+    cal_lead_min: i32,
+    new_task_has_schedule: bool,
+    new_task_schedule_label: String,
+}
+
+#[derive(Debug, Clone)]
+struct CategoryUiSnapshot {
+    id: i32,
+    name: String,
+    color: Color,
+    color_hex: String,
+    note_count: i32,
+}
+
+#[derive(Debug, Clone)]
+struct NoteCardUiSnapshot {
+    id: i32,
+    title: String,
+    snippet: String,
+    category_name: String,
+    category_color: Color,
+    pinned: bool,
+    links_count: i32,
+    updated_at: String,
+    tags: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+struct TaskRowUiSnapshot {
+    id: i32,
+    title: String,
+    is_done: bool,
+    priority: i32,
+    priority_label: String,
+    due_label: String,
+    category_name: String,
+    category_color: Color,
+    reminder_label: String,
+    is_overdue: bool,
+    recurrence_label: String,
+}
+
+#[derive(Debug, Clone)]
+struct UiSnapshot {
+    dark_mode: bool,
+    accent_index: i32,
+    font_scale_index: i32,
+    language_index: i32,
+    vault_name: String,
+    categories: Vec<CategoryUiSnapshot>,
+    note_sort_alpha: bool,
+    visible_notes_count: i32,
+    total_notes_count: i32,
+    pinned_notes: Vec<NoteCardUiSnapshot>,
+    other_notes: Vec<NoteCardUiSnapshot>,
+    editor_category_name: String,
+    editor_category_color: Color,
+    open_tasks_count: i32,
+    filtered_open_tasks_count: i32,
+    high_tasks_count: i32,
+    done_tasks_count: i32,
+    completion_percent: i32,
+    selected_task_category_name: String,
+    selected_task_category_color: Color,
+    tasks: Vec<TaskRowUiSnapshot>,
+    trash_count: i32,
+    vault_lock_enabled: bool,
+    vault_locked: bool,
+    calendar: CalendarUiSnapshot,
+}
+
+#[derive(Debug, Clone)]
+struct EditorLinksSnapshot {
+    outgoing: Vec<(String, bool, i32)>,
+    backlinks: Vec<(String, i32)>,
+    tags: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+struct OpenEditorSnapshot {
+    note_id: i32,
+    title: String,
+    content: String,
+    category_id: i32,
+    category_name: String,
+    category_color: Color,
+    pinned: bool,
+    links: EditorLinksSnapshot,
+    can_navigate_back: bool,
+}
+
+#[derive(Debug, Clone)]
+struct TaskEditSnapshot {
+    id: i32,
+    title: String,
+    priority: i32,
+    category_idx: i32,
+    due_label: String,
+    recurrence: i32,
+    lead_min: i32,
+    is_alarm: bool,
+}
+
+#[derive(Debug, Clone)]
+struct TrashItemSnapshot {
+    id: i32,
+    is_note: bool,
+    title: String,
+    subtitle: String,
+    category_color: Color,
+    deleted_label: String,
+}
+
+#[derive(Debug, Clone)]
+struct TrashUiSnapshot {
+    items: Vec<TrashItemSnapshot>,
+    count: i32,
+}
+
+struct AppState {
+    db: Option<VaultDb>,
+    categories: Vec<Category>,
+    notes: Vec<Note>,
+    tasks: Vec<TaskItem>,
+    deleted_notes_count: usize,
+    deleted_tasks_count: usize,
+    settings: AppSettings,
+
+    vault_lock_enabled: bool,
+    vault_locked: bool,
+
+    note_search: String,
+    selected_note_category: i64,
+    note_sort_alpha: bool,
+    task_filter: TaskFilter,
+    selected_task_category: i64,
+    task_search: String,
+
+    active_tab: i32,
+    compact_notes: bool,
+
+    editing_note_id: Option<i64>,
+    editor_dirty: bool,
+    editor_edit_seq: u64,
+    note_nav_stack: Vec<i64>,
+
+    // Task edit modal backing fields
+    task_edit_id: Option<i64>,
+    task_edit_due_date: String,
+    task_edit_due_time: String,
+    task_edit_due_label_raw: String,
+
+    // Calendar & reminder picker state (shared by QuickAdd & TaskEdit)
+    cal_view_year: i32,
+    cal_view_month: i32,
+    cal_sel_year: i32,
+    cal_sel_month: i32,
+    cal_sel_day: i32,
+    cal_hour: i32,
+    cal_minute: i32,
+    cal_lead_min: i32,
+    cal_selection_cleared: bool,
+    quick_schedule: Option<QuickSchedule>,
+    cal_target: CalendarTarget,
+    cal_snapshot: Option<CalendarSnapshot>,
+
+    // Undo / toast state
+    pending_undo: Option<UndoAction>,
+    toast_seq: u64,
+
+    // SAF async operation tracking & cached Android poll state
+    saf_export_pending: bool,
+    saf_import_pending: bool,
+    last_insets: Option<(i32, i32, i32)>,
+    last_perms: Option<(bool, bool, bool)>,
+}
+
+impl AppState {
+    fn new(db: Option<VaultDb>) -> Self {
+        let (y, m, d, h, min) = android_bridge::get_local_date_time();
+        let (ny, nm, nd, nh, nmin) = calendar::add_minutes(y, m, d, h, min, 30);
+        Self {
+            db,
+            categories: Vec::new(),
+            notes: Vec::new(),
+            tasks: Vec::new(),
+            deleted_notes_count: 0,
+            deleted_tasks_count: 0,
+            settings: AppSettings::default(),
+            vault_lock_enabled: false,
+            vault_locked: false,
+            note_search: String::new(),
+            selected_note_category: 0,
+            note_sort_alpha: false,
+            task_filter: TaskFilter::Open,
+            selected_task_category: 0,
+            task_search: String::new(),
+            active_tab: 0,
+            compact_notes: false,
+            editing_note_id: None,
+            editor_dirty: false,
+            editor_edit_seq: 0,
+            note_nav_stack: Vec::new(),
+            task_edit_id: None,
+            task_edit_due_date: String::new(),
+            task_edit_due_time: String::new(),
+            task_edit_due_label_raw: String::new(),
+            cal_view_year: ny,
+            cal_view_month: nm,
+            cal_sel_year: ny,
+            cal_sel_month: nm,
+            cal_sel_day: nd,
+            cal_hour: nh,
+            cal_minute: nmin,
+            cal_lead_min: 10,
+            cal_selection_cleared: false,
+            quick_schedule: None,
+            cal_target: CalendarTarget::QuickAdd,
+            cal_snapshot: None,
+            pending_undo: None,
+            toast_seq: 0,
+            saf_export_pending: false,
+            saf_import_pending: false,
+            last_insets: None,
+            last_perms: None,
+        }
+    }
+
+    fn is_de(&self) -> bool {
+        self.settings.language_index == 1
+    }
+
+    fn make_toast(&mut self, text: impl Into<String>, is_error: bool, action_label: impl Into<String>) -> ToastRequest {
+        self.toast_seq = self.toast_seq.wrapping_add(1);
+        ToastRequest {
+            text: text.into(),
+            is_error,
+            action_label: action_label.into(),
+            seq: self.toast_seq,
+        }
+    }
+
+    fn make_err_toast(&mut self, err: &VaultError) -> ToastRequest {
+        let msg = format_vault_error(err, self.is_de());
+        self.make_toast(msg, true, "")
+    }
+
+    fn category_meta(&self, cat_id: i64) -> (String, Color) {
+        if let Some(c) = self.categories.iter().find(|c| c.id == cat_id) {
+            (
+                localize_category_name(&c.name, self.is_de()),
+                color_from_hex(&c.color_hex),
+            )
+        } else {
+            let fallback = if self.is_de() { "Allgemein" } else { "General" };
+            (fallback.to_string(), color_from_hex("#9B7EDE"))
+        }
+    }
+
+    fn load_startup_state(&mut self) -> Result<(), String> {
+        let Some(ref db) = self.db else {
+            return Ok(());
+        };
+
+        if let Ok(settings) = db.load_settings() {
+            self.settings = settings;
+        }
+        let is_de = self.is_de();
+
+        let lock_enabled = db
+            .has_vault_lock()
+            .map_err(|e| format_vault_error(&e, is_de))?;
+        self.vault_lock_enabled = lock_enabled;
+        self.vault_locked = lock_enabled;
+
+        self.load_ui_prefs_from_db();
+
+        if !lock_enabled {
+            self.reload_all()?;
+        } else {
+            self.clear_decrypted_memory();
+        }
+        Ok(())
+    }
+
+    fn load_ui_prefs_from_db(&mut self) {
+        let Some(ref db) = self.db else {
+            return;
+        };
+        if let Ok(Some(v)) = db.get_setting(KV_ACTIVE_TAB) {
+            if let Ok(tab) = v.parse::<i32>() {
+                self.active_tab = tab.clamp(0, 2);
+            }
+        }
+        if let Ok(Some(v)) = db.get_setting(KV_COMPACT_NOTES) {
+            self.compact_notes = v == "1" || v.eq_ignore_ascii_case("true");
+        }
+        if let Ok(Some(v)) = db.get_setting(KV_NOTE_SORT_ALPHA) {
+            self.note_sort_alpha = v == "1" || v.eq_ignore_ascii_case("true");
+        }
+        if let Ok(Some(v)) = db.get_setting(KV_TASK_FILTER) {
+            if let Ok(f) = v.parse::<i32>() {
+                self.task_filter = TaskFilter::from_i32(f);
+            }
+        }
+        if let Ok(Some(v)) = db.get_setting(KV_TASK_CATEGORY_ID) {
+            if let Ok(cid) = v.parse::<i64>() {
+                self.selected_task_category = cid.max(0);
+            }
+        }
+    }
+
+    fn clear_decrypted_memory(&mut self) {
+        self.notes.clear();
+        self.tasks.clear();
+        self.categories.clear();
+        self.deleted_notes_count = 0;
+        self.deleted_tasks_count = 0;
+        self.editing_note_id = None;
+        self.editor_dirty = false;
+        self.editor_edit_seq = self.editor_edit_seq.wrapping_add(1);
+        self.note_nav_stack.clear();
+        self.task_edit_id = None;
+        self.task_edit_due_date.clear();
+        self.task_edit_due_time.clear();
+        self.task_edit_due_label_raw.clear();
+        self.pending_undo = None;
+    }
+
+    fn reload_all(&mut self) -> Result<(), String> {
+        let is_de = self.is_de();
+        let Some(ref db) = self.db else {
+            return Err(db_unavailable_msg(is_de));
+        };
+
+        self.settings = db.load_settings().map_err(|e| format_vault_error(&e, is_de))?;
+        let is_de = self.is_de();
+        self.vault_lock_enabled = db
+            .has_vault_lock()
+            .map_err(|e| format_vault_error(&e, is_de))?;
+        self.vault_locked = db
+            .is_vault_locked()
+            .map_err(|e| format_vault_error(&e, is_de))?;
+
+        if self.vault_locked {
+            self.clear_decrypted_memory();
+            return Ok(());
+        }
+
+        self.categories = db
+            .list_categories()
+            .map_err(|e| format_vault_error(&e, is_de))?;
+        self.notes = db.list_notes().map_err(|e| format_vault_error(&e, is_de))?;
+        self.tasks = db.list_tasks().map_err(|e| format_vault_error(&e, is_de))?;
+        self.deleted_notes_count = db
+            .list_deleted_notes()
+            .map_err(|e| format_vault_error(&e, is_de))?
+            .len();
+        self.deleted_tasks_count = db
+            .list_deleted_tasks()
+            .map_err(|e| format_vault_error(&e, is_de))?
+            .len();
+
+        // Guard against deleted task/note filter categories
+        if self.selected_task_category > 0
+            && !self.categories.iter().any(|c| c.id == self.selected_task_category)
+        {
+            self.selected_task_category = 0;
+            if let Err(e) = db.set_setting(KV_TASK_CATEGORY_ID, "0") {
+                log::warn!("Failed to reset deleted task category filter: {e}");
+            }
+        }
+        if self.selected_note_category > 0
+            && !self.categories.iter().any(|c| c.id == self.selected_note_category)
+        {
+            self.selected_note_category = 0;
+        }
+
+        Ok(())
+    }
+
+    fn persist_setting_kv(&self, key: &str, value: &str) {
+        if let Some(ref db) = self.db {
+            if let Err(e) = db.set_setting(key, value) {
+                log::warn!("Failed to persist setting {key}: {e}");
+            }
+        }
+    }
+
+    fn build_calendar_snapshot(&self, now: (i32, i32, i32, i32, i32)) -> CalendarUiSnapshot {
+        let is_de = self.is_de();
+        let today = (now.0, now.1, now.2);
+        let selected = if self.cal_selection_cleared || self.cal_sel_day <= 0 {
+            (0, 0, 0)
+        } else {
+            (self.cal_sel_year, self.cal_sel_month, self.cal_sel_day)
+        };
+        let days = calendar::build_month_grid(self.cal_view_year, self.cal_view_month, today, selected);
+
+        let new_task_has_schedule = self.quick_schedule.is_some();
+        let new_task_schedule_label = if let Some(ref qs) = self.quick_schedule {
+            let short =
+                calendar::format_due_short(qs.year, qs.month, qs.day, qs.hour, qs.minute, today, is_de);
+            let badge = calendar::format_reminder_badge(qs.lead_min, is_de);
+            if badge.is_empty() {
+                short
+            } else {
+                format!("{short} · {badge}")
+            }
+        } else {
+            String::new()
+        };
+
+        CalendarUiSnapshot {
+            month_label: format!(
+                "{} {}",
+                calendar::month_name(self.cal_view_month, is_de),
+                self.cal_view_year
+            ),
+            days,
+            cal_hour: self.cal_hour,
+            cal_minute: self.cal_minute,
+            cal_lead_min: self.cal_lead_min,
+            new_task_has_schedule,
+            new_task_schedule_label,
+        }
+    }
+
+    fn build_ui_snapshot(&self, editor_cat_id_from_ui: i32) -> UiSnapshot {
+        // Call android_bridge::get_local_date_time() ONCE per sync!
+        let now = android_bridge::get_local_date_time();
+        let (ty, tm, td, th, tmin) = now;
+        let today = (ty, tm, td);
+        let is_de = self.is_de();
+
+        let categories: Vec<CategoryUiSnapshot> = self
+            .categories
+            .iter()
+            .map(|c| {
+                let note_count = self
+                    .notes
+                    .iter()
+                    .filter(|n| n.category_id == c.id)
+                    .count() as i32;
+                CategoryUiSnapshot {
+                    id: c.id as i32,
+                    name: localize_category_name(&c.name, is_de),
+                    color: color_from_hex(&c.color_hex),
+                    color_hex: c.color_hex.clone(),
+                    note_count,
+                }
+            })
+            .collect();
+
+        // Visible notes: use db.search_notes_fts when search query is active
+        let mut visible_notes = if self.vault_locked {
+            Vec::new()
+        } else if !self.note_search.trim().is_empty() {
+            let searched = if let Some(ref db) = self.db {
+                match db.search_notes_fts(&self.note_search) {
+                    Ok(rows) => rows,
+                    Err(e) => {
+                        log::warn!("FTS search failed, falling back to in-memory filter: {e}");
+                        filter_notes(&self.notes, &self.note_search, self.selected_note_category)
+                    }
+                }
+            } else {
+                filter_notes(&self.notes, &self.note_search, self.selected_note_category)
+            };
+            if self.selected_note_category > 0 {
+                searched
+                    .into_iter()
+                    .filter(|n| n.category_id == self.selected_note_category)
+                    .collect()
+            } else {
+                searched
+            }
+        } else {
+            filter_notes(&self.notes, "", self.selected_note_category)
+        };
+
+        if self.note_sort_alpha {
+            visible_notes.sort_by(|a, b| {
+                b.pinned
+                    .cmp(&a.pinned)
+                    .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+            });
+        }
+
+        let visible_notes_count = visible_notes.len() as i32;
+        let total_notes_count = self.notes.len() as i32;
+
+        let mut pinned_notes = Vec::new();
+        let mut other_notes = Vec::new();
+        for n in &visible_notes {
+            let (cat_name, cat_color) = self.category_meta(n.category_id);
+            let links_count = extract_wikilinks(&n.content).len() as i32;
+            let raw_snippet = make_snippet(&n.content, 100);
+            let snippet = if raw_snippet.is_empty() {
+                if is_de {
+                    "Leere Notiz — tippen zum Schreiben...".to_string()
+                } else {
+                    "Empty note — tap to start writing...".to_string()
+                }
+            } else {
+                raw_snippet
+            };
+            let tags = collect_note_tags(&n.tags, &n.content);
+            let card = NoteCardUiSnapshot {
+                id: n.id as i32,
+                title: n.title.clone(),
+                snippet,
+                category_name: cat_name,
+                category_color: cat_color,
+                pinned: n.pinned,
+                links_count,
+                updated_at: localize_updated_at(&n.updated_at, is_de),
+                tags,
+            };
+            if n.pinned {
+                pinned_notes.push(card);
+            } else {
+                other_notes.push(card);
+            }
+        }
+
+        let ed_cat_id = editor_cat_id_from_ui.max(1) as i64;
+        let (editor_category_name, editor_category_color) = self.category_meta(ed_cat_id);
+
+        // Task statistics
+        let open_tasks_count = self.tasks.iter().filter(|t| !t.is_done).count() as i32;
+        let task_filter_active =
+            self.selected_task_category > 0 || !self.task_search.trim().is_empty();
+        let filtered_open_tasks_count = if task_filter_active {
+            filter_tasks(
+                &self.tasks,
+                TaskFilter::Open,
+                self.selected_task_category,
+                &self.task_search,
+            )
+            .len() as i32
+        } else {
+            -1
+        };
+        let high_tasks_count = if task_filter_active {
+            filter_tasks(
+                &self.tasks,
+                TaskFilter::HighPriority,
+                self.selected_task_category,
+                &self.task_search,
+            )
+            .len() as i32
+        } else {
+            self.tasks
+                .iter()
+                .filter(|t| !t.is_done && t.priority == Priority::High)
+                .count() as i32
+        };
+        let done_tasks_count = self.tasks.iter().filter(|t| t.is_done).count() as i32;
+        let total = self.tasks.len() as i32;
+        let completion_percent = if total > 0 {
+            (done_tasks_count * 100) / total
+        } else {
+            0
+        };
+
+        let (selected_task_category_name, selected_task_category_color) =
+            if self.selected_task_category > 0 {
+                self.category_meta(self.selected_task_category)
+            } else {
+                (String::new(), color_from_hex("#9B7EDE"))
+            };
+
+        let visible_tasks = if self.vault_locked {
+            Vec::new()
+        } else {
+            filter_tasks(
+                &self.tasks,
+                self.task_filter,
+                self.selected_task_category,
+                &self.task_search,
+            )
+        };
+        let tasks: Vec<TaskRowUiSnapshot> = visible_tasks
+            .iter()
+            .map(|t| {
+                let (cat_name, cat_color) = self.category_meta(t.category_id);
+                let due_display = if let (Some((y, m, d)), Some((h, min))) = (
+                    calendar::parse_date_ymd(&t.due_date),
+                    calendar::parse_time_hm(&t.due_time),
+                ) {
+                    calendar::format_due_short(y, m, d, h, min, today, is_de)
+                } else {
+                    localize_due_label(&t.due_label, is_de)
+                };
+                let mut reminder_display = if !t.is_done && t.remind_lead_min >= 0 {
+                    calendar::format_reminder_badge(t.remind_lead_min, is_de)
+                } else {
+                    String::new()
+                };
+                if (t.is_alarm || t.priority == Priority::High) && !reminder_display.is_empty() {
+                    reminder_display = reminder_display.replacen("🔔", "⏰", 1);
+                }
+                let is_overdue =
+                    !t.is_done && calendar::is_overdue(&t.due_date, &t.due_time, ty, tm, td, th, tmin);
+                let recurrence_label = t.recurrence.badge_label(is_de).to_string();
+
+                TaskRowUiSnapshot {
+                    id: t.id as i32,
+                    title: t.title.clone(),
+                    is_done: t.is_done,
+                    priority: t.priority as i32,
+                    priority_label: t.priority.label_localized(is_de).to_string(),
+                    due_label: due_display,
+                    category_name: cat_name,
+                    category_color: cat_color,
+                    reminder_label: reminder_display,
+                    is_overdue,
+                    recurrence_label,
+                }
+            })
+            .collect();
+
+        let trash_count = (self.deleted_notes_count + self.deleted_tasks_count) as i32;
+        let calendar = self.build_calendar_snapshot(now);
+
+        UiSnapshot {
+            dark_mode: self.settings.dark_mode,
+            accent_index: self.settings.accent_index,
+            font_scale_index: self.settings.font_scale_index,
+            language_index: self.settings.language_index,
+            vault_name: localize_vault_name(&self.settings.vault_name, is_de),
+            categories,
+            note_sort_alpha: self.note_sort_alpha,
+            visible_notes_count,
+            total_notes_count,
+            pinned_notes,
+            other_notes,
+            editor_category_name,
+            editor_category_color,
+            open_tasks_count,
+            filtered_open_tasks_count,
+            high_tasks_count,
+            done_tasks_count,
+            completion_percent,
+            selected_task_category_name,
+            selected_task_category_color,
+            tasks,
+            trash_count,
+            vault_lock_enabled: self.vault_lock_enabled,
+            vault_locked: self.vault_locked,
+            calendar,
+        }
+    }
+
+    fn build_editor_links_snapshot(
+        &self,
+        note_id: Option<i64>,
+        title: &str,
+        content: &str,
+        include_backlinks: bool,
+    ) -> EditorLinksSnapshot {
+        let outgoing = compute_outgoing_links(&self.notes, content);
+        let explicit_tags = note_id
+            .and_then(|id| self.notes.iter().find(|n| n.id == id))
+            .map(|n| n.tags.as_slice())
+            .unwrap_or(&[]);
+        let tags = collect_note_tags(explicit_tags, content);
+
+        let backlinks = if include_backlinks {
+            if let (Some(id), Some(ref db)) = (note_id, &self.db) {
+                match db.find_backlinks_for_note(id, title) {
+                    Ok(rows) => rows
+                        .into_iter()
+                        .map(|n| (n.title, n.id as i32))
+                        .collect(),
+                    Err(e) => {
+                        log::warn!("find_backlinks_for_note failed: {e}");
+                        Vec::new()
+                    }
+                }
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
+
+        EditorLinksSnapshot {
+            outgoing,
+            backlinks,
+            tags,
+        }
+    }
+
+    fn prepare_open_note(&mut self, note_id: i64) -> Option<OpenEditorSnapshot> {
+        let note = self.notes.iter().find(|n| n.id == note_id)?.clone();
+        let (cat_name, cat_color) = self.category_meta(note.category_id);
+        self.editing_note_id = Some(note.id);
+        self.editor_dirty = false;
+        self.editor_edit_seq = self.editor_edit_seq.wrapping_add(1);
+        let links = self.build_editor_links_snapshot(Some(note.id), &note.title, &note.content, true);
+        Some(OpenEditorSnapshot {
+            note_id: note.id as i32,
+            title: note.title,
+            content: note.content,
+            category_id: note.category_id as i32,
+            category_name: cat_name,
+            category_color: cat_color,
+            pinned: note.pinned,
+            links,
+            can_navigate_back: !self.note_nav_stack.is_empty(),
+        })
+    }
+
+    /// Saves current editor fields to DB.
+    /// Returns `Ok((saved_id, fallback_title_if_used))` or `Err(ToastRequest)`.
+    fn save_editor_fields(
+        &mut self,
+        title_raw: &str,
+        content: &str,
+        category_id: i64,
+        pinned: bool,
+        allow_empty_new: bool,
+    ) -> Result<Option<(i64, Option<String>)>, ToastRequest> {
+        let is_de = self.is_de();
+        let title_trimmed = title_raw.trim();
+        let content_empty = content.trim().is_empty();
+
+        if self.editing_note_id.is_none()
+            && !allow_empty_new
+            && title_trimmed.is_empty()
+            && content_empty
+            && !pinned
+        {
+            self.editor_dirty = false;
+            return Ok(None);
+        }
+
+        let fallback_used = title_trimmed.is_empty();
+        let title = if fallback_used {
+            if is_de {
+                "Unbenannte Notiz".to_string()
+            } else {
+                "Untitled Note".to_string()
+            }
+        } else {
+            title_trimmed.to_string()
+        };
+
+        let Some(ref db) = self.db else {
+            return Err(self.make_toast(db_unavailable_msg(is_de), true, ""));
+        };
+
+        let saved_id = if let Some(id) = self.editing_note_id {
+            if let Err(e) = db.update_note(id, &title, content, category_id, pinned) {
+                return Err(self.make_err_toast(&e));
+            }
+            id
+        } else {
+            let new_id = match db.create_note(&title, content, category_id) {
+                Ok(id) => id,
+                Err(e) => return Err(self.make_err_toast(&e)),
+            };
+            if pinned {
+                if let Err(e) = db.update_note(new_id, &title, content, category_id, true) {
+                    return Err(self.make_err_toast(&e));
+                }
+            }
+            self.editing_note_id = Some(new_id);
+            new_id
+        };
+
+        self.editor_dirty = false;
+        self.editor_edit_seq = self.editor_edit_seq.wrapping_add(1);
+        if let Err(msg) = self.reload_all() {
+            return Err(self.make_toast(msg, true, ""));
+        }
+
+        let synced_title = if fallback_used { Some(title) } else { None };
+        Ok(Some((saved_id, synced_title)))
+    }
+
+    fn build_trash_snapshot(&self) -> Result<TrashUiSnapshot, ToastRequest> {
+        let is_de = self.is_de();
+        let Some(ref db) = self.db else {
+            return Err(ToastRequest {
+                text: db_unavailable_msg(is_de),
+                is_error: true,
+                action_label: String::new(),
+                seq: self.toast_seq.wrapping_add(1),
+            });
+        };
+
+        let deleted_notes = db
+            .list_deleted_notes()
+            .map_err(|e| ToastRequest {
+                text: format_vault_error(&e, is_de),
+                is_error: true,
+                action_label: String::new(),
+                seq: self.toast_seq.wrapping_add(1),
+            })?;
+        let deleted_tasks = db
+            .list_deleted_tasks()
+            .map_err(|e| ToastRequest {
+                text: format_vault_error(&e, is_de),
+                is_error: true,
+                action_label: String::new(),
+                seq: self.toast_seq.wrapping_add(1),
+            })?;
+
+        let now_ts = now_unix_secs();
+        let mut combined: Vec<(i64, TrashItemSnapshot)> = Vec::with_capacity(deleted_notes.len() + deleted_tasks.len());
+
+        for n in deleted_notes {
+            let (cat_name, cat_color) = self.category_meta(n.category_id);
+            combined.push((
+                n.deleted_ts,
+                TrashItemSnapshot {
+                    id: n.id as i32,
+                    is_note: true,
+                    title: n.title,
+                    subtitle: cat_name,
+                    category_color: cat_color,
+                    deleted_label: calendar::format_relative_ts(n.deleted_ts, now_ts, is_de),
+                },
+            ));
+        }
+
+        for t in deleted_tasks {
+            let (cat_name, cat_color) = self.category_meta(t.category_id);
+            combined.push((
+                t.deleted_ts,
+                TrashItemSnapshot {
+                    id: t.id as i32,
+                    is_note: false,
+                    title: t.title,
+                    subtitle: cat_name,
+                    category_color: cat_color,
+                    deleted_label: calendar::format_relative_ts(t.deleted_ts, now_ts, is_de),
+                },
+            ));
+        }
+
+        combined.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.id.cmp(&a.1.id)));
+        let items: Vec<TrashItemSnapshot> = combined.into_iter().map(|(_, item)| item).collect();
+        let count = items.len() as i32;
+        Ok(TrashUiSnapshot { items, count })
+    }
+
+    fn take_cal_snapshot(&mut self, target: CalendarTarget, cur_due_label: &str, cur_lead: i32, cur_alarm: bool) {
+        self.cal_snapshot = Some(CalendarSnapshot {
+            target,
+            cal_view_year: self.cal_view_year,
+            cal_view_month: self.cal_view_month,
+            cal_sel_year: self.cal_sel_year,
+            cal_sel_month: self.cal_sel_month,
+            cal_sel_day: self.cal_sel_day,
+            cal_hour: self.cal_hour,
+            cal_minute: self.cal_minute,
+            cal_lead_min: self.cal_lead_min,
+            cal_selection_cleared: self.cal_selection_cleared,
+            quick_schedule: self.quick_schedule.clone(),
+            task_edit_due_date: self.task_edit_due_date.clone(),
+            task_edit_due_time: self.task_edit_due_time.clone(),
+            task_edit_due_label_raw: self.task_edit_due_label_raw.clone(),
+            task_edit_due_label_display: cur_due_label.to_string(),
+            task_edit_lead_min: cur_lead,
+            task_edit_is_alarm: cur_alarm,
+        });
+    }
+
+    fn restore_cal_snapshot(&mut self) -> Option<CalendarSnapshot> {
+        let snap = self.cal_snapshot.take()?;
+        self.cal_view_year = snap.cal_view_year;
+        self.cal_view_month = snap.cal_view_month;
+        self.cal_sel_year = snap.cal_sel_year;
+        self.cal_sel_month = snap.cal_sel_month;
+        self.cal_sel_day = snap.cal_sel_day;
+        self.cal_hour = snap.cal_hour;
+        self.cal_minute = snap.cal_minute;
+        self.cal_lead_min = snap.cal_lead_min;
+        self.cal_selection_cleared = snap.cal_selection_cleared;
+        self.quick_schedule = snap.quick_schedule.clone();
+        if snap.target == CalendarTarget::TaskEdit {
+            self.task_edit_due_date = snap.task_edit_due_date.clone();
+            self.task_edit_due_time = snap.task_edit_due_time.clone();
+            self.task_edit_due_label_raw = snap.task_edit_due_label_raw.clone();
+        }
+        Some(snap)
+    }
+
+    fn reschedule_all_pending_reminders(&self) {
+        if self.vault_locked {
+            return;
+        }
+        let Some(ref db) = self.db else {
+            return;
+        };
+        let is_de = self.is_de();
+        match db.list_pending_reminders() {
+            Ok(reminders) => {
+                for r in reminders {
+                    if let (Some((y, m, d)), Some((h, min))) = (
+                        calendar::parse_date_ymd(&r.due_date),
+                        calendar::parse_time_hm(&r.due_time),
+                    ) {
+                        let ok = android_bridge::schedule_reminder(
+                            r.task_id,
+                            &r.title,
+                            y,
+                            m,
+                            d,
+                            h,
+                            min,
+                            r.remind_lead_min,
+                            is_de,
+                            r.is_alarm,
+                        );
+                        if !ok {
+                            log::debug!(
+                                "Pending reminder for task {} not scheduled (past or non-Android)",
+                                r.task_id
+                            );
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                log::warn!("Failed to list pending reminders: {e}");
+            }
+        }
+    }
+
+    fn schedule_task_reminder_if_needed(&self, task: &TaskItem) -> Option<bool> {
+        if task.is_done || task.remind_lead_min < 0 {
+            return None;
+        }
+        let (Some((y, m, d)), Some((h, min))) = (
+            calendar::parse_date_ymd(&task.due_date),
+            calendar::parse_time_hm(&task.due_time),
+        ) else {
+            return None;
+        };
+        let ok = android_bridge::schedule_reminder(
+            task.id,
+            &task.title,
+            y,
+            m,
+            d,
+            h,
+            min,
+            task.remind_lead_min,
+            self.is_de(),
+            task.is_alarm || task.priority == Priority::High,
+        );
+        Some(ok)
+    }
+
+    fn build_task_edit_snapshot(&self, task_id: i64) -> Option<TaskEditSnapshot> {
+        let task = self.tasks.iter().find(|t| t.id == task_id)?;
+        let is_de = self.is_de();
+        let (ty, tm, td, _, _) = android_bridge::get_local_date_time();
+        let today = (ty, tm, td);
+        let category_idx = self
+            .categories
+            .iter()
+            .position(|c| c.id == task.category_id)
+            .unwrap_or(0) as i32;
+        let due_label = if let (Some((y, m, d)), Some((h, min))) = (
+            calendar::parse_date_ymd(&task.due_date),
+            calendar::parse_time_hm(&task.due_time),
+        ) {
+            calendar::format_due_short(y, m, d, h, min, today, is_de)
+        } else if !task.due_label.is_empty() {
+            localize_due_label(&task.due_label, is_de)
+        } else {
+            String::new()
+        };
+
+        Some(TaskEditSnapshot {
+            id: task.id as i32,
+            title: task.title.clone(),
+            priority: task.priority as i32,
+            category_idx,
+            due_label,
+            recurrence: task.recurrence as i32,
+            lead_min: task.remind_lead_min,
+            is_alarm: task.is_alarm,
+        })
+    }
+}
+
+fn apply_calendar_ui(ui: &MainWindow, snap: CalendarUiSnapshot) {
+    let slint_days: Vec<CalendarDayItem> = snap
+        .days
+        .into_iter()
+        .map(|c| CalendarDayItem {
+            day: c.day,
+            in_month: c.in_month,
+            is_today: c.is_today,
+            is_selected: c.is_selected,
+        })
+        .collect();
+    ui.set_cal_month_label(SharedString::from(snap.month_label));
+    ui.set_cal_days(ModelRc::new(VecModel::from(slint_days)));
+    ui.set_cal_hour(snap.cal_hour);
+    ui.set_cal_minute(snap.cal_minute);
+    ui.set_cal_lead_min(snap.cal_lead_min);
+    ui.set_new_task_has_schedule(snap.new_task_has_schedule);
+    ui.set_new_task_schedule_label(SharedString::from(snap.new_task_schedule_label));
+}
+
+fn apply_ui_snapshot(ui: &MainWindow, snap: UiSnapshot) {
+    ui.set_dark_mode(snap.dark_mode);
+    ui.set_accent_index(snap.accent_index);
+    ui.set_font_scale_index(snap.font_scale_index);
+    ui.set_language_index(snap.language_index);
+    ui.set_vault_name(SharedString::from(snap.vault_name));
+
+    let cat_items: Vec<CategoryItem> = snap
+        .categories
+        .into_iter()
+        .map(|c| CategoryItem {
+            id: c.id,
+            name: SharedString::from(c.name),
+            color: c.color,
+            color_hex: SharedString::from(c.color_hex),
+            note_count: c.note_count,
+        })
+        .collect();
+    ui.set_categories(ModelRc::new(VecModel::from(cat_items)));
+
+    ui.set_note_sort_alpha(snap.note_sort_alpha);
+    ui.set_visible_notes_count(snap.visible_notes_count);
+    ui.set_total_notes_count(snap.total_notes_count);
+
+    let map_note = |n: NoteCardUiSnapshot| NoteCardItem {
+        id: n.id,
+        title: SharedString::from(n.title),
+        snippet: SharedString::from(n.snippet),
+        category_name: SharedString::from(n.category_name),
+        category_color: n.category_color,
+        pinned: n.pinned,
+        links_count: n.links_count,
+        updated_at: SharedString::from(n.updated_at),
+        tags: ModelRc::new(VecModel::from(
+            n.tags.into_iter().map(SharedString::from).collect::<Vec<_>>(),
+        )),
+    };
+    let pinned_cards: Vec<NoteCardItem> = snap.pinned_notes.into_iter().map(map_note).collect();
+    let other_cards: Vec<NoteCardItem> = snap.other_notes.into_iter().map(map_note).collect();
+    ui.set_pinned_notes(ModelRc::new(VecModel::from(pinned_cards)));
+    ui.set_other_notes(ModelRc::new(VecModel::from(other_cards)));
+
+    ui.set_editor_category_name(SharedString::from(snap.editor_category_name));
+    ui.set_editor_category_color(snap.editor_category_color);
+
+    ui.set_open_tasks_count(snap.open_tasks_count);
+    ui.set_filtered_open_tasks_count(snap.filtered_open_tasks_count);
+    ui.set_high_tasks_count(snap.high_tasks_count);
+    ui.set_done_tasks_count(snap.done_tasks_count);
+    ui.set_completion_percent(snap.completion_percent);
+    ui.set_selected_task_category_name(SharedString::from(snap.selected_task_category_name));
+    ui.set_selected_task_category_color(snap.selected_task_category_color);
+
+    let task_rows: Vec<TaskRowItem> = snap
+        .tasks
+        .into_iter()
+        .map(|t| TaskRowItem {
+            id: t.id,
+            title: SharedString::from(t.title),
+            is_done: t.is_done,
+            priority: t.priority,
+            priority_label: SharedString::from(t.priority_label),
+            due_label: SharedString::from(t.due_label),
+            category_name: SharedString::from(t.category_name),
+            category_color: t.category_color,
+            reminder_label: SharedString::from(t.reminder_label),
+            is_overdue: t.is_overdue,
+            recurrence_label: SharedString::from(t.recurrence_label),
+        })
+        .collect();
+    ui.set_tasks(ModelRc::new(VecModel::from(task_rows)));
+
+    ui.set_trash_count(snap.trash_count);
+    ui.set_vault_lock_enabled(snap.vault_lock_enabled);
+    ui.set_vault_locked(snap.vault_locked);
+
+    apply_calendar_ui(ui, snap.calendar);
+}
+
+fn apply_editor_links(ui: &MainWindow, links: EditorLinksSnapshot, include_backlinks: bool) {
+    let outgoing: Vec<LinkedNoteItem> = links
+        .outgoing
+        .into_iter()
+        .map(|(title, exists, note_id)| LinkedNoteItem {
+            title: SharedString::from(title),
+            exists,
+            note_id,
+        })
+        .collect();
+    ui.set_editor_outgoing_links(ModelRc::new(VecModel::from(outgoing)));
+
+    let tags: Vec<SharedString> = links.tags.into_iter().map(SharedString::from).collect();
+    ui.set_editor_tags(ModelRc::new(VecModel::from(tags)));
+
+    if include_backlinks {
+        let backlinks: Vec<LinkedNoteItem> = links
+            .backlinks
+            .into_iter()
+            .map(|(title, note_id)| LinkedNoteItem {
+                title: SharedString::from(title),
+                exists: true,
+                note_id,
+            })
+            .collect();
+        ui.set_editor_backlinks(ModelRc::new(VecModel::from(backlinks)));
+    }
+}
+
+fn apply_open_editor(ui: &MainWindow, snap: OpenEditorSnapshot) {
+    ui.set_editor_note_id(snap.note_id);
+    ui.set_editor_title(SharedString::from(snap.title));
+    ui.set_editor_content(SharedString::from(snap.content));
+    ui.set_editor_category_id(snap.category_id);
+    ui.set_editor_category_name(SharedString::from(snap.category_name));
+    ui.set_editor_category_color(snap.category_color);
+    ui.set_editor_pinned(snap.pinned);
+    ui.set_editor_cat_picker_open(false);
+    ui.set_editor_links_expanded(false);
+    ui.set_editor_confirm_delete(false);
+    ui.set_editor_preview_mode(false);
+    ui.set_editor_preview_blocks(ModelRc::new(VecModel::from(Vec::<MarkdownBlockData>::new())));
+    ui.set_can_navigate_back(snap.can_navigate_back);
+    apply_editor_links(ui, snap.links, true);
+    ui.set_editor_open(true);
+}
+
+fn apply_task_edit(ui: &MainWindow, snap: TaskEditSnapshot) {
+    ui.set_task_edit_id(snap.id);
+    ui.set_task_edit_title(SharedString::from(snap.title));
+    ui.set_task_edit_priority(snap.priority);
+    ui.set_task_edit_category_idx(snap.category_idx);
+    ui.set_task_edit_due_label(SharedString::from(snap.due_label));
+    ui.set_task_edit_recurrence(snap.recurrence);
+    ui.set_task_edit_lead_min(snap.lead_min);
+    ui.set_task_edit_is_alarm(snap.is_alarm);
+    ui.set_task_edit_open(true);
+}
+
+fn apply_trash_snapshot(ui: &MainWindow, snap: TrashUiSnapshot) {
+    let rows: Vec<TrashItemData> = snap
+        .items
+        .into_iter()
+        .map(|item| TrashItemData {
+            id: item.id,
+            is_note: item.is_note,
+            title: SharedString::from(item.title),
+            subtitle: SharedString::from(item.subtitle),
+            category_color: item.category_color,
+            deleted_label: SharedString::from(item.deleted_label),
+        })
+        .collect();
+    ui.set_trash_items(ModelRc::new(VecModel::from(rows)));
+    ui.set_trash_count(snap.count);
+}
+
+fn apply_toast(
+    ui: &MainWindow,
+    toast_timer: &Rc<Timer>,
+    state: &Rc<RefCell<AppState>>,
+    toast: ToastRequest,
+) {
+    toast_timer.stop();
+    // Set error/action flags BEFORE status_banner so `changed status-banner` in app.slint sees them!
+    ui.set_status_is_error(toast.is_error);
+    ui.set_status_action_label(SharedString::from(&toast.action_label));
+    ui.set_status_banner(SharedString::from(&toast.text));
+
+    if !toast.is_error && !toast.text.is_empty() {
+        let delay_ms = if toast.action_label.is_empty() { 4000 } else { 5500 };
+        let expected_seq = toast.seq;
+        let ui_weak = ui.as_weak();
+        let state_ref = state.clone();
+        toast_timer.start(TimerMode::SingleShot, Duration::from_millis(delay_ms), move || {
+            let should_clear = {
+                let mut s = state_ref.borrow_mut();
+                if s.toast_seq == expected_seq {
+                    s.pending_undo = None;
+                    true
+                } else {
+                    false
+                }
+            };
+            if should_clear {
+                if let Some(ui) = ui_weak.upgrade() {
+                    if !ui.get_status_is_error() {
+                        ui.set_status_action_label(SharedString::from(""));
+                        ui.set_status_is_error(false);
+                        ui.set_status_banner(SharedString::from(""));
+                    }
+                }
+            }
+        });
+    }
+}
+
+fn clear_status_ui(ui: &MainWindow, toast_timer: &Rc<Timer>, state: &Rc<RefCell<AppState>>) {
+    toast_timer.stop();
+    {
+        let mut s = state.borrow_mut();
+        s.toast_seq = s.toast_seq.wrapping_add(1);
+        s.pending_undo = None;
+    }
+    ui.set_status_is_error(false);
+    ui.set_status_action_label(SharedString::from(""));
+    ui.set_status_banner(SharedString::from(""));
+}
+
+fn flush_editor_before_switch(
+    ui: &MainWindow,
+    state: &Rc<RefCell<AppState>>,
+    autosave_timer: &Rc<Timer>,
+) -> Result<(), ToastRequest> {
+    if !ui.get_editor_open() {
+        return Ok(());
+    }
+    autosave_timer.stop();
+    let title_raw = ui.get_editor_title().to_string();
+    let content = ui.get_editor_content().to_string();
+    let category_id = ui.get_editor_category_id().max(1) as i64;
+    let pinned = ui.get_editor_pinned();
+
+    let (res, synced_title, saved_note_id, ui_snap) = {
+        let mut s = state.borrow_mut();
+        s.editor_edit_seq = s.editor_edit_seq.wrapping_add(1);
+        if !s.editor_dirty {
+            return Ok(());
+        }
+        let ed_cat = category_id as i32;
+        match s.save_editor_fields(&title_raw, &content, category_id, pinned, false) {
+            Ok(Some((id, synced))) => (Ok(()), synced, Some(id), Some(s.build_ui_snapshot(ed_cat))),
+            Ok(None) => (Ok(()), None, None, None),
+            Err(toast) => (Err(toast), None, None, None),
+        }
+    };
+
+    if let Some(t) = synced_title {
+        ui.set_editor_title(SharedString::from(t));
+    }
+    if let Some(id) = saved_note_id {
+        ui.set_editor_note_id(id as i32);
+    }
+    if let Some(snap) = ui_snap {
+        apply_ui_snapshot(ui, snap);
+    }
+    res
+}
+
+fn schedule_debounced_autosave(
+    ui: &MainWindow,
+    state: &Rc<RefCell<AppState>>,
+    autosave_timer: &Rc<Timer>,
+    toast_timer: &Rc<Timer>,
+    expected_seq: u64,
+) {
+    let ui_weak = ui.as_weak();
+    let state_ref = state.clone();
+    let toast_timer_ref = toast_timer.clone();
+    autosave_timer.start(TimerMode::SingleShot, Duration::from_millis(1200), move || {
+        let Some(ui) = ui_weak.upgrade() else {
+            return;
+        };
+        if !ui.get_editor_open() {
+            return;
+        }
+        let title_raw = ui.get_editor_title().to_string();
+        let content = ui.get_editor_content().to_string();
+        let category_id = ui.get_editor_category_id().max(1) as i64;
+        let pinned = ui.get_editor_pinned();
+        let preview_mode = ui.get_editor_preview_mode();
+
+        let (saved_id, synced_title, ui_snap, links_snap, err_toast) = {
+            let mut s = state_ref.borrow_mut();
+            if s.vault_locked || !s.editor_dirty || s.editor_edit_seq != expected_seq {
+                return;
+            }
+            match s.save_editor_fields(&title_raw, &content, category_id, pinned, false) {
+                Ok(Some((id, synced))) => {
+                    let effective_title = synced.as_deref().unwrap_or(title_raw.trim());
+                    let links =
+                        s.build_editor_links_snapshot(Some(id), effective_title, &content, true);
+                    let snap = s.build_ui_snapshot(category_id as i32);
+                    (Some(id), synced, Some(snap), Some(links), None)
+                }
+                Ok(None) => (None, None, None, None, None),
+                Err(toast) => (None, None, None, None, Some(toast)),
+            }
+        };
+
+        if let Some(t) = synced_title {
+            ui.set_editor_title(SharedString::from(t));
+        }
+        if let Some(id) = saved_id {
+            ui.set_editor_note_id(id as i32);
+        }
+        if let Some(snap) = ui_snap {
+            apply_ui_snapshot(&ui, snap);
+        }
+        if let Some(links) = links_snap {
+            apply_editor_links(&ui, links, true);
+        }
+        if preview_mode && saved_id.is_some() {
+            let blocks = blocks_to_preview_data(&parse_markdown_blocks(&content));
+            ui.set_editor_preview_blocks(ModelRc::new(VecModel::from(blocks)));
+        }
+        if let Some(toast) = err_toast {
+            apply_toast(&ui, &toast_timer_ref, &state_ref, toast);
+        }
+    });
+}
+
+fn process_pending_android_intents(
+    ui: &MainWindow,
+    state: &Rc<RefCell<AppState>>,
+    autosave_timer: &Rc<Timer>,
+    toast_timer: &Rc<Timer>,
+) {
+    let locked = { state.borrow().vault_locked };
+    if locked {
+        return;
+    }
+
+    if let Some(shared_text) = android_bridge::take_pending_shared_text() {
+        if let Err(toast) = flush_editor_before_switch(ui, state, autosave_timer) {
+            apply_toast(ui, toast_timer, state, toast);
+        }
+        let ed_cat = ui.get_editor_category_id();
+        let (open_snap, ui_snap, toast) = {
+            let mut s = state.borrow_mut();
+            let is_de = s.is_de();
+            let title = extract_shared_note_title(&shared_text, is_de);
+            match s.db.as_ref() {
+                None => (None, None, Some(s.make_toast(db_unavailable_msg(is_de), true, ""))),
+                Some(db) => match db.create_note(&title, &shared_text, 1) {
+                    Ok(new_id) => {
+                        if let Err(msg) = s.reload_all() {
+                            (None, None, Some(s.make_toast(msg, true, "")))
+                        } else {
+                            s.note_nav_stack.clear();
+                            let open = s.prepare_open_note(new_id);
+                            let snap = s.build_ui_snapshot(ed_cat);
+                            let t = s.make_toast(
+                                if is_de {
+                                    "Geteilter Text als Notiz gespeichert"
+                                } else {
+                                    "Saved shared text as note"
+                                },
+                                false,
+                                "",
+                            );
+                            (open, Some(snap), Some(t))
+                        }
+                    }
+                    Err(e) => (None, None, Some(s.make_err_toast(&e))),
+                },
+            }
+        };
+        ui.set_task_edit_open(false);
+        ui.set_trash_open(false);
+        ui.set_cal_picker_open(false);
+        ui.set_active_tab(0);
+        if let Some(snap) = ui_snap {
+            apply_ui_snapshot(ui, snap);
+        }
+        if let Some(open) = open_snap {
+            apply_open_editor(ui, open);
+        }
+        if let Some(t) = toast {
+            apply_toast(ui, toast_timer, state, t);
+        }
+        return;
+    }
+
+    if let Some(open_task_id) = android_bridge::take_pending_open_task_id() {
+        if let Err(toast) = flush_editor_before_switch(ui, state, autosave_timer) {
+            apply_toast(ui, toast_timer, state, toast);
+        }
+        let (task_edit_snap, toast) = {
+            let mut s = state.borrow_mut();
+            s.editing_note_id = None;
+            s.editor_dirty = false;
+            s.note_nav_stack.clear();
+            let is_de = s.is_de();
+            if let Some(snap) = s.build_task_edit_snapshot(open_task_id) {
+                if let Some(t) = s.tasks.iter().find(|t| t.id == open_task_id).cloned() {
+                    s.task_edit_id = Some(t.id);
+                    s.task_edit_due_date = t.due_date;
+                    s.task_edit_due_time = t.due_time;
+                    s.task_edit_due_label_raw = t.due_label;
+                }
+                (Some(snap), None)
+            } else {
+                let t = s.make_toast(
+                    if is_de {
+                        "Aufgabe nicht mehr vorhanden"
+                    } else {
+                        "Task is no longer available"
+                    },
+                    false,
+                    "",
+                );
+                (None, Some(t))
+            }
+        };
+        ui.set_editor_open(false);
+        ui.set_trash_open(false);
+        ui.set_cal_picker_open(false);
+        ui.set_active_tab(1);
+        if let Some(snap) = task_edit_snap {
+            apply_task_edit(ui, snap);
+        }
+        if let Some(t) = toast {
+            apply_toast(ui, toast_timer, state, t);
+        }
+        return;
+    }
+
+    if let Some(action) = android_bridge::take_pending_action() {
+        match action.as_str() {
+            "new_note" => {
+                if let Err(toast) = flush_editor_before_switch(ui, state, autosave_timer) {
+                    apply_toast(ui, toast_timer, state, toast);
+                }
+                let (cat_id, cat_name, cat_color) = {
+                    let mut s = state.borrow_mut();
+                    s.editing_note_id = None;
+                    s.editor_dirty = false;
+                    s.editor_edit_seq = s.editor_edit_seq.wrapping_add(1);
+                    s.note_nav_stack.clear();
+                    let cid = if s.selected_note_category > 0 {
+                        s.selected_note_category
+                    } else {
+                        1
+                    };
+                    let (cn, cc) = s.category_meta(cid);
+                    (cid as i32, cn, cc)
+                };
+                ui.set_task_edit_open(false);
+                ui.set_trash_open(false);
+                ui.set_cal_picker_open(false);
+                ui.set_active_tab(0);
+                ui.set_editor_note_id(-1);
+                ui.set_editor_title(SharedString::from(""));
+                ui.set_editor_content(SharedString::from(""));
+                ui.set_editor_category_id(cat_id);
+                ui.set_editor_category_name(SharedString::from(cat_name));
+                ui.set_editor_category_color(cat_color);
+                ui.set_editor_pinned(false);
+                ui.set_editor_cat_picker_open(false);
+                ui.set_editor_links_expanded(false);
+                ui.set_editor_confirm_delete(false);
+                ui.set_editor_preview_mode(false);
+                ui.set_editor_preview_blocks(ModelRc::new(VecModel::from(Vec::<MarkdownBlockData>::new())));
+                ui.set_editor_tags(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
+                ui.set_editor_outgoing_links(ModelRc::new(VecModel::from(Vec::<LinkedNoteItem>::new())));
+                ui.set_editor_backlinks(ModelRc::new(VecModel::from(Vec::<LinkedNoteItem>::new())));
+                ui.set_can_navigate_back(false);
+                ui.set_editor_open(true);
+            }
+            "new_task" => {
+                if let Err(toast) = flush_editor_before_switch(ui, state, autosave_timer) {
+                    apply_toast(ui, toast_timer, state, toast);
+                }
+                {
+                    let mut s = state.borrow_mut();
+                    s.editing_note_id = None;
+                    s.editor_dirty = false;
+                    s.note_nav_stack.clear();
+                }
+                ui.set_editor_open(false);
+                ui.set_task_edit_open(false);
+                ui.set_trash_open(false);
+                ui.set_cal_picker_open(false);
+                ui.set_active_tab(1);
+                ui.set_task_options_open(true);
+            }
+            other => {
+                log::debug!("Ignoring unknown pending action: {other}");
+            }
+        }
+    }
+}
+
+fn sync_insets_and_permissions(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
+    let insets = android_bridge::get_system_insets_dp();
+    let perms = (
+        android_bridge::has_notification_permission(),
+        android_bridge::can_schedule_exact_alarms(),
+        android_bridge::can_use_full_screen_intent(),
+    );
+
+    let (update_insets, update_perms) = {
+        let mut s = state.borrow_mut();
+        let ui_in = if s.last_insets != Some(insets) {
+            s.last_insets = Some(insets);
+            Some(insets)
+        } else {
+            None
+        };
+        let ui_p = if s.last_perms != Some(perms) {
+            s.last_perms = Some(perms);
+            Some(perms)
+        } else {
+            None
+        };
+        (ui_in, ui_p)
+    };
+
+    if let Some((top, bottom, ime)) = update_insets {
+        ui.set_inset_top(top.max(0) as f32);
+        ui.set_inset_bottom(bottom.max(0) as f32);
+        ui.set_inset_ime(ime.max(0) as f32);
+    }
+    if let Some((notif, exact, full)) = update_perms {
+        ui.set_has_notif_perm(notif);
+        ui.set_has_exact_alarm_perm(exact);
+        ui.set_has_fullscreen_perm(full);
+    }
+}
+
+fn poll_saf_operations(
+    ui: &MainWindow,
+    state: &Rc<RefCell<AppState>>,
+    toast_timer: &Rc<Timer>,
+) {
+    let (export_pending, import_pending) = {
+        let s = state.borrow();
+        (s.saf_export_pending, s.saf_import_pending)
+    };
+
+    if export_pending {
+        if let Some(status) = android_bridge::poll_saf_export_status() {
+            let toast = {
+                let mut s = state.borrow_mut();
+                s.saf_export_pending = false;
+                let is_de = s.is_de();
+                match status {
+                    1 => s.make_toast(
+                        if is_de {
+                            "Backup erfolgreich exportiert"
+                        } else {
+                            "Backup exported successfully"
+                        },
+                        false,
+                        "",
+                    ),
+                    -1 => s.make_toast(
+                        if is_de {
+                            "Backup-Export abgebrochen"
+                        } else {
+                            "Backup export cancelled"
+                        },
+                        false,
+                        "",
+                    ),
+                    _ => s.make_toast(
+                        if is_de {
+                            "Backup-Export fehlgeschlagen"
+                        } else {
+                            "Backup export failed"
+                        },
+                        true,
+                        "",
+                    ),
+                }
+            };
+            apply_toast(ui, toast_timer, state, toast);
+        }
+    }
+
+    if import_pending {
+        if let Some(status) = android_bridge::poll_saf_import_status() {
+            match status {
+                1 => {
+                    let raw_opt = android_bridge::poll_saf_import_result();
+                    let ed_cat = ui.get_editor_category_id();
+                    let (ui_snap, draft_name, toast) = {
+                        let mut s = state.borrow_mut();
+                        s.saf_import_pending = false;
+                        let is_de = s.is_de();
+                        match raw_opt {
+                            None => (
+                                None,
+                                None,
+                                s.make_toast(
+                                    if is_de {
+                                        "Importierte Datei konnte nicht gelesen werden"
+                                    } else {
+                                        "Could not read imported file"
+                                    },
+                                    true,
+                                    "",
+                                ),
+                            ),
+                            Some(raw_json) => {
+                                let res = match s.db.as_ref() {
+                                    None => Err(s.make_toast(db_unavailable_msg(is_de), true, "")),
+                                    Some(db) => db
+                                        .import_vault_json(&raw_json)
+                                        .map_err(|e| s.make_err_toast(&e)),
+                                };
+                                match res {
+                                    Ok(summary) => {
+                                        if let Err(msg) = s.reload_all() {
+                                            (None, None, s.make_toast(msg, true, ""))
+                                        } else {
+                                            s.reschedule_all_pending_reminders();
+                                            let is_de_now = s.is_de();
+                                            let draft = localize_vault_name(
+                                                &s.settings.vault_name,
+                                                is_de_now,
+                                            );
+                                            let snap = s.build_ui_snapshot(ed_cat);
+                                            let msg = if is_de_now {
+                                                format!(
+                                                    "Importiert: {} Kategorien, {} Notizen, {} Aufgaben",
+                                                    summary.categories, summary.notes, summary.tasks
+                                                )
+                                            } else {
+                                                format!(
+                                                    "Imported: {} categories, {} notes, {} tasks",
+                                                    summary.categories, summary.notes, summary.tasks
+                                                )
+                                            };
+                                            (Some(snap), Some(draft), s.make_toast(msg, false, ""))
+                                        }
+                                    }
+                                    Err(err_toast) => (None, None, err_toast),
+                                }
+                            }
+                        }
+                    };
+                    if let Some(snap) = ui_snap {
+                        apply_ui_snapshot(ui, snap);
+                    }
+                    if let Some(draft) = draft_name {
+                        ui.set_vault_name_draft(SharedString::from(draft));
+                    }
+                    apply_toast(ui, toast_timer, state, toast);
+                }
+                -1 => {
+                    let toast = {
+                        let mut s = state.borrow_mut();
+                        s.saf_import_pending = false;
+                        let is_de = s.is_de();
+                        s.make_toast(
+                            if is_de {
+                                "Backup-Import abgebrochen"
+                            } else {
+                                "Backup import cancelled"
+                            },
+                            false,
+                            "",
+                        )
+                    };
+                    apply_toast(ui, toast_timer, state, toast);
+                }
+                -2 => {
+                    let toast = {
+                        let mut s = state.borrow_mut();
+                        s.saf_import_pending = false;
+                        let is_de = s.is_de();
+                        s.make_toast(
+                            if is_de {
+                                "Backup-Import fehlgeschlagen"
+                            } else {
+                                "Backup import failed"
+                            },
+                            true,
+                            "",
+                        )
+                    };
+                    apply_toast(ui, toast_timer, state, toast);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+pub fn init_and_run_ui(db_path: Option<PathBuf>) {
+    let mut db_error: Option<String> = None;
+    let db = match db_path {
+        Some(p) => match VaultDb::open(&p) {
+            Ok(db) => Some(db),
+            Err(e) => {
+                log::error!("Failed to open VaultDb at {:?}: {}", p, e);
+                db_error = Some(format!("Database error: {e}"));
+                None
+            }
+        },
+        None => {
+            log::error!("No database path provided");
+            db_error = Some("Storage path unavailable".to_string());
+            None
+        }
+    };
+
+    let ui = MainWindow::new().expect("Failed to create MainWindow");
+    let state = Rc::new(RefCell::new(AppState::new(db)));
+    let autosave_timer = Rc::new(Timer::default());
+    let toast_timer = Rc::new(Timer::default());
+    let poll_timer = Rc::new(Timer::default());
+
+    let (init_snap, init_draft, init_tab, init_compact, init_task_filter, init_task_cat, init_err) = {
+        let mut s = state.borrow_mut();
+        let startup_err = s.load_startup_state().err();
+        if !s.vault_locked {
+            s.reschedule_all_pending_reminders();
+        }
+        let snap = s.build_ui_snapshot(1);
+        let draft = localize_vault_name(&s.settings.vault_name, s.is_de());
+        let tab = s.active_tab;
+        let compact = s.compact_notes;
+        let tf = s.task_filter as i32;
+        let tcat = s.selected_task_category as i32;
+        (snap, draft, tab, compact, tf, tcat, startup_err)
+    };
+
+    apply_ui_snapshot(&ui, init_snap);
+    ui.set_vault_name_draft(SharedString::from(init_draft));
+    ui.set_active_tab(init_tab);
+    ui.set_compact_notes(init_compact);
+    ui.set_task_filter(init_task_filter);
+    ui.set_selected_task_category(init_task_cat);
+
+    sync_insets_and_permissions(&ui, &state);
+    process_pending_android_intents(&ui, &state, &autosave_timer, &toast_timer);
+
+    if let Some(err) = db_error.or(init_err) {
+        let toast = {
+            let mut s = state.borrow_mut();
+            s.make_toast(err, true, "")
+        };
+        apply_toast(&ui, &toast_timer, &state, toast);
+    }
+
+    // 250ms timer: insets, permissions, UI prefs persistence, pending Android intents, SAF polling
+    {
+        let ui_weak = ui.as_weak();
+        let state_ref = state.clone();
+        let autosave_ref = autosave_timer.clone();
+        let toast_ref = toast_timer.clone();
+        poll_timer.start(TimerMode::Repeated, Duration::from_millis(250), move || {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            sync_insets_and_permissions(&ui, &state_ref);
+
+            // Persist UI preferences modified purely on the Slint side (active-tab, compact-notes)
+            let cur_tab = ui.get_active_tab();
+            let cur_compact = ui.get_compact_notes();
+            {
+                let mut s = state_ref.borrow_mut();
+                if cur_tab != s.active_tab {
+                    s.active_tab = cur_tab;
+                    s.persist_setting_kv(KV_ACTIVE_TAB, &cur_tab.to_string());
+                }
+                if cur_compact != s.compact_notes {
+                    s.compact_notes = cur_compact;
+                    s.persist_setting_kv(KV_COMPACT_NOTES, if cur_compact { "1" } else { "0" });
+                }
+            }
+
+            process_pending_android_intents(&ui, &state_ref, &autosave_ref, &toast_ref);
+            poll_saf_operations(&ui, &state_ref, &toast_ref);
+        });
+    }
+
+    // ---- Note callbacks ----
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        ui.on_search_notes_changed(move |q| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let ed_cat = ui.get_editor_category_id();
+            let snap = {
+                let mut s = state.borrow_mut();
+                s.note_search = q.to_string();
+                s.build_ui_snapshot(ed_cat)
+            };
+            apply_ui_snapshot(&ui, snap);
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        ui.on_select_note_category(move |cat_id| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let ed_cat = ui.get_editor_category_id();
+            let snap = {
+                let mut s = state.borrow_mut();
+                s.selected_note_category = cat_id as i64;
+                s.build_ui_snapshot(ed_cat)
+            };
+            ui.set_selected_note_category(cat_id);
+            apply_ui_snapshot(&ui, snap);
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        ui.on_toggle_note_sort(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let ed_cat = ui.get_editor_category_id();
+            let snap = {
+                let mut s = state.borrow_mut();
+                s.note_sort_alpha = !s.note_sort_alpha;
+                let flag = if s.note_sort_alpha { "1" } else { "0" };
+                s.persist_setting_kv(KV_NOTE_SORT_ALPHA, flag);
+                s.build_ui_snapshot(ed_cat)
+            };
+            apply_ui_snapshot(&ui, snap);
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        let toast_timer = toast_timer.clone();
+        let autosave_timer = autosave_timer.clone();
+        ui.on_select_editor_category(move |cat_id| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            autosave_timer.stop();
+            let title_raw = ui.get_editor_title().to_string();
+            let content = ui.get_editor_content().to_string();
+            let pinned = ui.get_editor_pinned();
+            let target_cat = cat_id.max(1) as i64;
+
+            let (cat_name, cat_color, saved_id, synced_title, ui_snap, err_toast) = {
+                let mut s = state.borrow_mut();
+                let (cn, cc) = s.category_meta(target_cat);
+                let should_persist = s.editing_note_id.is_some()
+                    || !title_raw.trim().is_empty()
+                    || !content.trim().is_empty();
+                if should_persist {
+                    match s.save_editor_fields(&title_raw, &content, target_cat, pinned, false) {
+                        Ok(Some((id, synced))) => {
+                            let snap = s.build_ui_snapshot(cat_id);
+                            (cn, cc, Some(id), synced, Some(snap), None)
+                        }
+                        Ok(None) => (cn, cc, None, None, None, None),
+                        Err(toast) => (cn, cc, None, None, None, Some(toast)),
+                    }
+                } else {
+                    (cn, cc, None, None, None, None)
+                }
+            };
+
+            ui.set_editor_category_id(cat_id);
+            ui.set_editor_category_name(SharedString::from(cat_name));
+            ui.set_editor_category_color(cat_color);
+            if let Some(t) = synced_title {
+                ui.set_editor_title(SharedString::from(t));
+            }
+            if let Some(id) = saved_id {
+                ui.set_editor_note_id(id as i32);
+            }
+            if let Some(snap) = ui_snap {
+                apply_ui_snapshot(&ui, snap);
+            }
+            if let Some(toast) = err_toast {
+                apply_toast(&ui, &toast_timer, &state, toast);
+            }
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        let autosave_timer = autosave_timer.clone();
+        let toast_timer = toast_timer.clone();
+        ui.on_create_new_note(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            if let Err(toast) = flush_editor_before_switch(&ui, &state, &autosave_timer) {
+                apply_toast(&ui, &toast_timer, &state, toast);
+                return;
+            }
+            let (cat_id, cat_name, cat_color) = {
+                let mut s = state.borrow_mut();
+                s.editing_note_id = None;
+                s.editor_dirty = false;
+                s.editor_edit_seq = s.editor_edit_seq.wrapping_add(1);
+                s.note_nav_stack.clear();
+                let cid = if s.selected_note_category > 0 {
+                    s.selected_note_category
+                } else {
+                    1
+                };
+                let (cn, cc) = s.category_meta(cid);
+                (cid as i32, cn, cc)
+            };
+
+            ui.set_editor_note_id(-1);
+            ui.set_editor_title(SharedString::from(""));
+            ui.set_editor_content(SharedString::from(""));
+            ui.set_editor_category_id(cat_id);
+            ui.set_editor_category_name(SharedString::from(cat_name));
+            ui.set_editor_category_color(cat_color);
+            ui.set_editor_pinned(false);
+            ui.set_editor_cat_picker_open(false);
+            ui.set_editor_links_expanded(false);
+            ui.set_editor_confirm_delete(false);
+            ui.set_editor_preview_mode(false);
+            ui.set_editor_preview_blocks(ModelRc::new(VecModel::from(Vec::<MarkdownBlockData>::new())));
+            ui.set_editor_tags(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
+            ui.set_editor_outgoing_links(ModelRc::new(VecModel::from(Vec::<LinkedNoteItem>::new())));
+            ui.set_editor_backlinks(ModelRc::new(VecModel::from(Vec::<LinkedNoteItem>::new())));
+            ui.set_can_navigate_back(false);
+            ui.set_editor_open(true);
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        let autosave_timer = autosave_timer.clone();
+        let toast_timer = toast_timer.clone();
+        ui.on_open_note(move |note_id| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let target_id = note_id as i64;
+            let was_open = ui.get_editor_open();
+
+            if was_open {
+                let same_note = { state.borrow().editing_note_id == Some(target_id) };
+                if same_note {
+                    return;
+                }
+                if let Err(toast) = flush_editor_before_switch(&ui, &state, &autosave_timer) {
+                    apply_toast(&ui, &toast_timer, &state, toast);
+                    return;
+                }
+            }
+
+            let (open_snap, err_toast) = {
+                let mut s = state.borrow_mut();
+                if was_open {
+                    if let Some(prev_id) = s.editing_note_id {
+                        if prev_id != target_id && s.note_nav_stack.last().copied() != Some(prev_id)
+                        {
+                            s.note_nav_stack.push(prev_id);
+                        }
+                    }
+                } else {
+                    s.note_nav_stack.clear();
+                }
+
+                if let Some(snap) = s.prepare_open_note(target_id) {
+                    (Some(snap), None)
+                } else {
+                    let is_de = s.is_de();
+                    let t = s.make_toast(
+                        if is_de {
+                            "Notiz nicht gefunden"
+                        } else {
+                            "Note not found"
+                        },
+                        true,
+                        "",
+                    );
+                    (None, Some(t))
+                }
+            };
+
+            if let Some(snap) = open_snap {
+                apply_open_editor(&ui, snap);
+            }
+            if let Some(toast) = err_toast {
+                apply_toast(&ui, &toast_timer, &state, toast);
+            }
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        let autosave_timer = autosave_timer.clone();
+        let toast_timer = toast_timer.clone();
+        ui.on_open_or_create_linked_note(move |target_title| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            if let Err(toast) = flush_editor_before_switch(&ui, &state, &autosave_timer) {
+                apply_toast(&ui, &toast_timer, &state, toast);
+                return;
+            }
+            let ed_cat = ui.get_editor_category_id();
+            let target = target_title.trim().to_string();
+            if target.is_empty() {
+                return;
+            }
+
+            let (open_snap, ui_snap, toast) = {
+                let mut s = state.borrow_mut();
+                let is_de = s.is_de();
+                let prev_id = s.editing_note_id;
+                let target_lower = target.to_lowercase();
+                let existing_id = s
+                    .notes
+                    .iter()
+                    .find(|n| n.title.to_lowercase() == target_lower)
+                    .map(|n| n.id);
+
+                if let Some(id) = existing_id {
+                    if let Some(prev) = prev_id {
+                        if prev != id && s.note_nav_stack.last().copied() != Some(prev) {
+                            s.note_nav_stack.push(prev);
+                        }
+                    }
+                    (s.prepare_open_note(id), None, None)
+                } else {
+                    let created = match s.db.as_ref() {
+                        None => Err(s.make_toast(db_unavailable_msg(is_de), true, "")),
+                        Some(db) => {
+                            let body = format!("# {target}\n\n");
+                            db.create_note(&target, &body, 1)
+                                .map_err(|e| s.make_err_toast(&e))
+                        }
+                    };
+                    match created {
+                        Ok(new_id) => {
+                            if let Err(msg) = s.reload_all() {
+                                (None, None, Some(s.make_toast(msg, true, "")))
+                            } else {
+                                if let Some(prev) = prev_id {
+                                    if prev != new_id && s.note_nav_stack.last().copied() != Some(prev)
+                                    {
+                                        s.note_nav_stack.push(prev);
+                                    }
+                                }
+                                let open = s.prepare_open_note(new_id);
+                                let snap = s.build_ui_snapshot(ed_cat);
+                                let msg = if is_de {
+                                    format!("Verknüpfte Notiz '{target}' erstellt")
+                                } else {
+                                    format!("Created linked note '{target}'")
+                                };
+                                let t = s.make_toast(msg, false, "");
+                                (open, Some(snap), Some(t))
+                            }
+                        }
+                        Err(err_toast) => (None, None, Some(err_toast)),
+                    }
+                }
+            };
+
+            if let Some(snap) = ui_snap {
+                apply_ui_snapshot(&ui, snap);
+            }
+            if let Some(open) = open_snap {
+                apply_open_editor(&ui, open);
+            }
+            if let Some(t) = toast {
+                apply_toast(&ui, &toast_timer, &state, t);
+            }
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        let autosave_timer = autosave_timer.clone();
+        let toast_timer = toast_timer.clone();
+        ui.on_navigate_back_note(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            if let Err(toast) = flush_editor_before_switch(&ui, &state, &autosave_timer) {
+                apply_toast(&ui, &toast_timer, &state, toast);
+                return;
+            }
+            let (open_snap, can_back) = {
+                let mut s = state.borrow_mut();
+                let mut found_snap = None;
+                while let Some(prev_id) = s.note_nav_stack.pop() {
+                    if let Some(snap) = s.prepare_open_note(prev_id) {
+                        found_snap = Some(snap);
+                        break;
+                    }
+                }
+                let can_back = !s.note_nav_stack.is_empty();
+                (found_snap, can_back)
+            };
+
+            if let Some(snap) = open_snap {
+                apply_open_editor(&ui, snap);
+            } else {
+                ui.set_can_navigate_back(can_back);
+            }
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        let autosave_timer = autosave_timer.clone();
+        let toast_timer = toast_timer.clone();
+        ui.on_save_editor_note(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            autosave_timer.stop();
+            let title_raw = ui.get_editor_title().to_string();
+            let content = ui.get_editor_content().to_string();
+            let category_id = ui.get_editor_category_id().max(1) as i64;
+            let pinned = ui.get_editor_pinned();
+            let preview_mode = ui.get_editor_preview_mode();
+
+            let (saved_id, synced_title, ui_snap, links_snap, toast) = {
+                let mut s = state.borrow_mut();
+                let is_de = s.is_de();
+                match s.save_editor_fields(&title_raw, &content, category_id, pinned, true) {
+                    Ok(Some((id, synced))) => {
+                        let effective_title = synced.as_deref().unwrap_or(title_raw.trim());
+                        let links = s.build_editor_links_snapshot(
+                            Some(id),
+                            effective_title,
+                            &content,
+                            true,
+                        );
+                        let snap = s.build_ui_snapshot(category_id as i32);
+                        let msg = if is_de {
+                            "Notiz gespeichert"
+                        } else {
+                            "Note saved to vault"
+                        };
+                        let t = s.make_toast(msg, false, "");
+                        (Some(id), synced, Some(snap), Some(links), t)
+                    }
+                    Ok(None) => (None, None, None, None, s.make_toast("", false, "")),
+                    Err(err_toast) => (None, None, None, None, err_toast),
+                }
+            };
+
+            if let Some(t) = synced_title {
+                ui.set_editor_title(SharedString::from(t));
+            }
+            if let Some(id) = saved_id {
+                ui.set_editor_note_id(id as i32);
+            }
+            if let Some(snap) = ui_snap {
+                apply_ui_snapshot(&ui, snap);
+            }
+            if let Some(links) = links_snap {
+                apply_editor_links(&ui, links, true);
+            }
+            if preview_mode {
+                let blocks = blocks_to_preview_data(&parse_markdown_blocks(&content));
+                ui.set_editor_preview_blocks(ModelRc::new(VecModel::from(blocks)));
+            }
+            if !toast.text.is_empty() {
+                apply_toast(&ui, &toast_timer, &state, toast);
+            }
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        let autosave_timer = autosave_timer.clone();
+        let toast_timer = toast_timer.clone();
+        ui.on_close_editor(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            autosave_timer.stop();
+            let title_raw = ui.get_editor_title().to_string();
+            let content = ui.get_editor_content().to_string();
+            let category_id = ui.get_editor_category_id().max(1) as i64;
+            let pinned = ui.get_editor_pinned();
+
+            let (should_close, synced_title, ui_snap, err_toast) = {
+                let mut s = state.borrow_mut();
+                s.editor_edit_seq = s.editor_edit_seq.wrapping_add(1);
+                let is_empty_draft = s.editing_note_id.is_none()
+                    && title_raw.trim().is_empty()
+                    && content.trim().is_empty()
+                    && !pinned;
+
+                if is_empty_draft {
+                    s.editing_note_id = None;
+                    s.editor_dirty = false;
+                    s.note_nav_stack.clear();
+                    (true, None, None, None)
+                } else if s.editor_dirty {
+                    let db_missing = s.db.is_none();
+                    match s.save_editor_fields(&title_raw, &content, category_id, pinned, false) {
+                        Ok(res) => {
+                            let synced = res.and_then(|(_, st)| st);
+                            s.editing_note_id = None;
+                            s.editor_dirty = false;
+                            s.note_nav_stack.clear();
+                            let snap = s.build_ui_snapshot(category_id as i32);
+                            (true, synced, Some(snap), None)
+                        }
+                        Err(toast) => {
+                            // If DB is completely missing at startup, let user exit the editor rather than trapping them.
+                            if db_missing {
+                                s.editing_note_id = None;
+                                s.editor_dirty = false;
+                                s.note_nav_stack.clear();
+                                (true, None, None, Some(toast))
+                            } else {
+                                (false, None, None, Some(toast))
+                            }
+                        }
+                    }
+                } else {
+                    s.editing_note_id = None;
+                    s.note_nav_stack.clear();
+                    (true, None, None, None)
+                }
+            };
+
+            if let Some(t) = synced_title {
+                ui.set_editor_title(SharedString::from(t));
+            }
+            if let Some(snap) = ui_snap {
+                apply_ui_snapshot(&ui, snap);
+            }
+            if should_close {
+                ui.set_editor_preview_mode(false);
+                ui.set_editor_preview_blocks(ModelRc::new(VecModel::from(Vec::<MarkdownBlockData>::new())));
+                ui.set_can_navigate_back(false);
+                ui.set_editor_open(false);
+            }
+            if let Some(toast) = err_toast {
+                apply_toast(&ui, &toast_timer, &state, toast);
+            }
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        let autosave_timer = autosave_timer.clone();
+        let toast_timer = toast_timer.clone();
+        ui.on_toggle_editor_pin(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            autosave_timer.stop();
+            let new_pinned = !ui.get_editor_pinned();
+            ui.set_editor_pinned(new_pinned);
+
+            let title_raw = ui.get_editor_title().to_string();
+            let content = ui.get_editor_content().to_string();
+            let category_id = ui.get_editor_category_id().max(1) as i64;
+
+            let (saved_id, synced_title, ui_snap, err_toast) = {
+                let mut s = state.borrow_mut();
+                let should_persist = s.editing_note_id.is_some()
+                    || !title_raw.trim().is_empty()
+                    || !content.trim().is_empty();
+                if should_persist {
+                    match s.save_editor_fields(&title_raw, &content, category_id, new_pinned, false)
+                    {
+                        Ok(Some((id, synced))) => {
+                            let snap = s.build_ui_snapshot(category_id as i32);
+                            (Some(id), synced, Some(snap), None)
+                        }
+                        Ok(None) => (None, None, None, None),
+                        Err(toast) => (None, None, None, Some(toast)),
+                    }
+                } else {
+                    (None, None, None, None)
+                }
+            };
+
+            if let Some(t) = synced_title {
+                ui.set_editor_title(SharedString::from(t));
+            }
+            if let Some(id) = saved_id {
+                ui.set_editor_note_id(id as i32);
+            }
+            if let Some(snap) = ui_snap {
+                apply_ui_snapshot(&ui, snap);
+            }
+            if let Some(toast) = err_toast {
+                apply_toast(&ui, &toast_timer, &state, toast);
+            }
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        let autosave_timer = autosave_timer.clone();
+        let toast_timer = toast_timer.clone();
+        ui.on_delete_editor_note(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            autosave_timer.stop();
+            let ed_cat = ui.get_editor_category_id();
+
+            let (closed, ui_snap, toast) = {
+                let mut s = state.borrow_mut();
+                s.editor_edit_seq = s.editor_edit_seq.wrapping_add(1);
+                let is_de = s.is_de();
+                match s.editing_note_id {
+                    None => {
+                        // Unsaved draft -> discard cleanly
+                        s.editor_dirty = false;
+                        s.note_nav_stack.clear();
+                        (true, None, None)
+                    }
+                    Some(id) => match s.db.as_ref() {
+                        None => (false, None, Some(s.make_toast(db_unavailable_msg(is_de), true, ""))),
+                        Some(db) => match db.soft_delete_note(id) {
+                            Ok(()) => {
+                                s.editing_note_id = None;
+                                s.editor_dirty = false;
+                                s.note_nav_stack.clear();
+                                s.pending_undo = Some(UndoAction::RestoreNote(id));
+                                match s.reload_all() {
+                                    Ok(()) => {
+                                        let snap = s.build_ui_snapshot(ed_cat);
+                                        let msg = if is_de {
+                                            "Notiz in Papierkorb verschoben"
+                                        } else {
+                                            "Note moved to Trash"
+                                        };
+                                        let undo_lbl = if is_de { "Rückgängig" } else { "Undo" };
+                                        let t = s.make_toast(msg, false, undo_lbl);
+                                        (true, Some(snap), Some(t))
+                                    }
+                                    Err(msg) => (true, None, Some(s.make_toast(msg, true, ""))),
+                                }
+                            }
+                            Err(e) => (false, None, Some(s.make_err_toast(&e))),
+                        },
+                    },
+                }
+            };
+
+            if closed {
+                ui.set_editor_preview_mode(false);
+                ui.set_editor_preview_blocks(ModelRc::new(VecModel::from(Vec::<MarkdownBlockData>::new())));
+                ui.set_can_navigate_back(false);
+                ui.set_editor_open(false);
+            }
+            if let Some(snap) = ui_snap {
+                apply_ui_snapshot(&ui, snap);
+            }
+            if let Some(t) = toast {
+                apply_toast(&ui, &toast_timer, &state, t);
+            }
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        let autosave_timer = autosave_timer.clone();
+        let toast_timer = toast_timer.clone();
+        ui.on_insert_markdown_snippet(move |snippet| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let mut content = ui.get_editor_content().to_string();
+            content.push_str(&snippet);
+            ui.set_editor_content(SharedString::from(&content));
+            let title = ui.get_editor_title().to_string();
+
+            let (links, edit_seq) = {
+                let mut s = state.borrow_mut();
+                s.editor_dirty = true;
+                s.editor_edit_seq = s.editor_edit_seq.wrapping_add(1);
+                let seq = s.editor_edit_seq;
+                let ed_id = s.editing_note_id;
+                let l = s.build_editor_links_snapshot(ed_id, &title, &content, false);
+                (l, seq)
+            };
+
+            apply_editor_links(&ui, links, false);
+            schedule_debounced_autosave(&ui, &state, &autosave_timer, &toast_timer, edit_seq);
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        let autosave_timer = autosave_timer.clone();
+        let toast_timer = toast_timer.clone();
+        ui.on_editor_content_changed(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let title = ui.get_editor_title().to_string();
+            let content = ui.get_editor_content().to_string();
+
+            // O(current note) only — no O(N) backlink scan per keystroke!
+            let (links, edit_seq) = {
+                let mut s = state.borrow_mut();
+                s.editor_dirty = true;
+                s.editor_edit_seq = s.editor_edit_seq.wrapping_add(1);
+                let seq = s.editor_edit_seq;
+                let ed_id = s.editing_note_id;
+                let l = s.build_editor_links_snapshot(ed_id, &title, &content, false);
+                (l, seq)
+            };
+
+            apply_editor_links(&ui, links, false);
+            schedule_debounced_autosave(&ui, &state, &autosave_timer, &toast_timer, edit_seq);
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        let autosave_timer = autosave_timer.clone();
+        let toast_timer = toast_timer.clone();
+        ui.on_toggle_editor_preview(move |preview_mode| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            if !preview_mode {
+                return;
+            }
+            if let Err(toast) = flush_editor_before_switch(&ui, &state, &autosave_timer) {
+                apply_toast(&ui, &toast_timer, &state, toast);
+            }
+            let content = ui.get_editor_content().to_string();
+            let blocks = blocks_to_preview_data(&parse_markdown_blocks(&content));
+            ui.set_editor_preview_blocks(ModelRc::new(VecModel::from(blocks)));
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        let autosave_timer = autosave_timer.clone();
+        let toast_timer = toast_timer.clone();
+        ui.on_toggle_preview_checkbox(move |line_idx| {
+            if line_idx < 0 {
+                return;
+            }
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let content = ui.get_editor_content().to_string();
+            let Some(updated_content) = toggle_markdown_checkbox(&content, line_idx as usize) else {
+                return;
+            };
+            ui.set_editor_content(SharedString::from(&updated_content));
+
+            let blocks = blocks_to_preview_data(&parse_markdown_blocks(&updated_content));
+            ui.set_editor_preview_blocks(ModelRc::new(VecModel::from(blocks)));
+
+            autosave_timer.stop();
+            let title_raw = ui.get_editor_title().to_string();
+            let category_id = ui.get_editor_category_id().max(1) as i64;
+            let pinned = ui.get_editor_pinned();
+
+            let (saved_id, synced_title, ui_snap, links_snap, err_toast) = {
+                let mut s = state.borrow_mut();
+                match s.save_editor_fields(&title_raw, &updated_content, category_id, pinned, false)
+                {
+                    Ok(Some((id, synced))) => {
+                        let effective_title = synced.as_deref().unwrap_or(title_raw.trim());
+                        let links = s.build_editor_links_snapshot(
+                            Some(id),
+                            effective_title,
+                            &updated_content,
+                            true,
+                        );
+                        let snap = s.build_ui_snapshot(category_id as i32);
+                        (Some(id), synced, Some(snap), Some(links), None)
+                    }
+                    Ok(None) => (None, None, None, None, None),
+                    Err(toast) => (None, None, None, None, Some(toast)),
+                }
+            };
+
+            if let Some(t) = synced_title {
+                ui.set_editor_title(SharedString::from(t));
+            }
+            if let Some(id) = saved_id {
+                ui.set_editor_note_id(id as i32);
+            }
+            if let Some(snap) = ui_snap {
+                apply_ui_snapshot(&ui, snap);
+            }
+            if let Some(links) = links_snap {
+                apply_editor_links(&ui, links, true);
+            }
+            if let Some(toast) = err_toast {
+                apply_toast(&ui, &toast_timer, &state, toast);
+            }
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        let autosave_timer = autosave_timer.clone();
+        let toast_timer = toast_timer.clone();
+        ui.on_share_current_note(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            if let Err(toast) = flush_editor_before_switch(&ui, &state, &autosave_timer) {
+                apply_toast(&ui, &toast_timer, &state, toast);
+                return;
+            }
+            let title = ui.get_editor_title().trim().to_string();
+            let content = ui.get_editor_content().to_string();
+            let (is_de, empty_toast) = {
+                let mut s = state.borrow_mut();
+                let is_de = s.is_de();
+                if title.is_empty() && content.trim().is_empty() {
+                    let msg = if is_de {
+                        "Notiz ist leer — nichts zum Teilen"
+                    } else {
+                        "Note is empty — nothing to share"
+                    };
+                    (is_de, Some(s.make_toast(msg, false, "")))
+                } else {
+                    (is_de, None)
+                }
+            };
+            if let Some(t) = empty_toast {
+                apply_toast(&ui, &toast_timer, &state, t);
+                return;
+            }
+
+            let share_title = if title.is_empty() {
+                if is_de {
+                    "VaultNotes Notiz".to_string()
+                } else {
+                    "VaultNotes Note".to_string()
+                }
+            } else {
+                title.clone()
+            };
+            let share_body = if content.trim().is_empty() {
+                share_title.clone()
+            } else if title.is_empty()
+                || content.trim_start().starts_with(&format!("# {title}"))
+            {
+                content
+            } else {
+                format!("{title}\n\n{content}")
+            };
+            android_bridge::share_text(&share_title, &share_body);
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        let autosave_timer = autosave_timer.clone();
+        let toast_timer = toast_timer.clone();
+        ui.on_extract_todos_from_note(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            if let Err(toast) = flush_editor_before_switch(&ui, &state, &autosave_timer) {
+                apply_toast(&ui, &toast_timer, &state, toast);
+                return;
+            }
+            let content = ui.get_editor_content().to_string();
+            let cat_id = ui.get_editor_category_id().max(1) as i64;
+            let todos = extract_markdown_todos(&content);
+
+            let (ui_snap, toast) = {
+                let mut s = state.borrow_mut();
+                let is_de = s.is_de();
+                if todos.is_empty() {
+                    let msg = if is_de {
+                        "Keine neuen '- [ ]' Aufgaben in dieser Notiz gefunden"
+                    } else {
+                        "No new '- [ ]' tasks found in this note"
+                    };
+                    (None, s.make_toast(msg, false, ""))
+                } else {
+                    let mut existing_open: HashSet<String> = s
+                        .tasks
+                        .iter()
+                        .filter(|t| !t.is_done)
+                        .map(|t| t.title.to_lowercase())
+                        .collect();
+
+                    let res: Result<usize, ToastRequest> = match s.db.as_ref() {
+                        None => Err(s.make_toast(db_unavailable_msg(is_de), true, "")),
+                        Some(db) => {
+                            let mut added = 0usize;
+                            let mut err_out = None;
+                            for todo in todos {
+                                let key = todo.to_lowercase();
+                                if existing_open.insert(key) {
+                                    match db.add_task(&todo, Priority::Medium, "Today", cat_id) {
+                                        Ok(_) => added += 1,
+                                        Err(e) => {
+                                            err_out = Some(s.make_err_toast(&e));
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some(et) = err_out {
+                                Err(et)
+                            } else {
+                                Ok(added)
+                            }
+                        }
+                    };
+
+                    match res {
+                        Err(et) => {
+                            let _ = s.reload_all();
+                            let snap = s.build_ui_snapshot(cat_id as i32);
+                            (Some(snap), et)
+                        }
+                        Ok(added) => {
+                            if let Err(msg) = s.reload_all() {
+                                (None, s.make_toast(msg, true, ""))
+                            } else {
+                                let snap = s.build_ui_snapshot(cat_id as i32);
+                                let msg = if added > 0 {
+                                    if is_de {
+                                        format!("{added} offene Aufgabe(n) zu Aufgaben hinzugefügt")
+                                    } else {
+                                        format!("Sent {added} open task(s) to Task Planner")
+                                    }
+                                } else if is_de {
+                                    "Keine neuen '- [ ]' Aufgaben in dieser Notiz gefunden"
+                                        .to_string()
+                                } else {
+                                    "No new '- [ ]' tasks found in this note".to_string()
+                                };
+                                (Some(snap), s.make_toast(msg, false, ""))
+                            }
+                        }
+                    }
+                }
+            };
+
+            if let Some(snap) = ui_snap {
+                apply_ui_snapshot(&ui, snap);
+            }
+            apply_toast(&ui, &toast_timer, &state, toast);
+        });
+    }
+
+    // ---- Task callbacks ----
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        ui.on_set_task_filter(move |f| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let ed_cat = ui.get_editor_category_id();
+            let snap = {
+                let mut s = state.borrow_mut();
+                s.task_filter = TaskFilter::from_i32(f);
+                s.persist_setting_kv(KV_TASK_FILTER, &f.to_string());
+                s.build_ui_snapshot(ed_cat)
+            };
+            ui.set_task_filter(f);
+            apply_ui_snapshot(&ui, snap);
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        ui.on_select_task_category(move |cat_id| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let ed_cat = ui.get_editor_category_id();
+            let snap = {
+                let mut s = state.borrow_mut();
+                s.selected_task_category = cat_id as i64;
+                s.persist_setting_kv(KV_TASK_CATEGORY_ID, &cat_id.to_string());
+                s.build_ui_snapshot(ed_cat)
+            };
+            ui.set_selected_task_category(cat_id);
+            apply_ui_snapshot(&ui, snap);
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        ui.on_task_search_changed(move |q| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let ed_cat = ui.get_editor_category_id();
+            let snap = {
+                let mut s = state.borrow_mut();
+                s.task_search = q.to_string();
+                s.build_ui_snapshot(ed_cat)
+            };
+            apply_ui_snapshot(&ui, snap);
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        let toast_timer = toast_timer.clone();
+        ui.on_add_task(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let title = ui.get_new_task_title().to_string();
+            if title.trim().is_empty() {
+                return;
+            }
+            let prio = Priority::from_i32(ui.get_new_task_priority());
+            let due = ui.get_new_task_due().to_string();
+            let cat_id = ui.get_new_task_category_id().max(1) as i64;
+            let ed_cat = ui.get_editor_category_id();
+
+            let (clear_form, ui_snap, toast) = {
+                let mut s = state.borrow_mut();
+                let is_de = s.is_de();
+                let quick_sched = s.quick_schedule.clone();
+
+                let add_res = match s.db.as_ref() {
+                    None => Err(s.make_toast(db_unavailable_msg(is_de), true, "")),
+                    Some(db) => {
+                        if let Some(ref qs) = quick_sched {
+                            let due_date = format!("{:04}-{:02}-{:02}", qs.year, qs.month, qs.day);
+                            let due_time = format!("{:02}:{:02}", qs.hour, qs.minute);
+                            let is_alarm = prio == Priority::High && qs.lead_min >= 0;
+                            db.add_task_full(
+                                &title,
+                                prio,
+                                &due_date,
+                                cat_id,
+                                &due_date,
+                                &due_time,
+                                qs.lead_min,
+                                TaskRecurrence::None,
+                                is_alarm,
+                            )
+                            .map(|id| (id, quick_sched.clone()))
+                            .map_err(|e| s.make_err_toast(&e))
+                        } else {
+                            db.add_task(&title, prio, &due, cat_id)
+                                .map(|id| (id, None))
+                                .map_err(|e| s.make_err_toast(&e))
+                        }
+                    }
+                };
+
+                match add_res {
+                    Err(err_toast) => (false, None, err_toast),
+                    Ok((task_id, used_sched)) => {
+                        let mut reminder_wanted = false;
+                        let mut scheduled_ok = false;
+                        if let Some(ref qs) = used_sched {
+                            if qs.lead_min >= 0 {
+                                reminder_wanted = true;
+                                scheduled_ok = android_bridge::schedule_reminder(
+                                    task_id,
+                                    title.trim(),
+                                    qs.year,
+                                    qs.month,
+                                    qs.day,
+                                    qs.hour,
+                                    qs.minute,
+                                    qs.lead_min,
+                                    is_de,
+                                    prio == Priority::High,
+                                );
+                            }
+                        }
+                        s.quick_schedule = None;
+                        if let Err(msg) = s.reload_all() {
+                            (true, None, s.make_toast(msg, true, ""))
+                        } else {
+                            let snap = s.build_ui_snapshot(ed_cat);
+                            let t = if reminder_wanted && !scheduled_ok {
+                                s.make_toast(reminder_not_scheduled_msg(is_de), true, "")
+                            } else if scheduled_ok {
+                                let msg = if prio == Priority::High {
+                                    if is_de {
+                                        "Aufgabe + Alarm geplant"
+                                    } else {
+                                        "Task + alarm scheduled"
+                                    }
+                                } else if is_de {
+                                    "Aufgabe + Erinnerung geplant"
+                                } else {
+                                    "Task + reminder scheduled"
+                                };
+                                s.make_toast(msg, false, "")
+                            } else {
+                                let msg = if is_de {
+                                    "Aufgabe hinzugefügt"
+                                } else {
+                                    "Task added"
+                                };
+                                s.make_toast(msg, false, "")
+                            };
+                            (true, Some(snap), t)
+                        }
+                    }
+                }
+            };
+
+            if clear_form {
+                ui.set_new_task_title(SharedString::from(""));
+            }
+            if let Some(snap) = ui_snap {
+                apply_ui_snapshot(&ui, snap);
+            }
+            apply_toast(&ui, &toast_timer, &state, toast);
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        let toast_timer = toast_timer.clone();
+        ui.on_toggle_task(move |task_id| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let ed_cat = ui.get_editor_category_id();
+            let (ty, tm, td, _, _) = android_bridge::get_local_date_time();
+            let today_ymd = format!("{ty:04}-{tm:02}-{td:02}");
+
+            let (ui_snap, opt_toast) = {
+                let mut s = state.borrow_mut();
+                let is_de = s.is_de();
+                let res = match s.db.as_ref() {
+                    None => Err(s.make_toast(db_unavailable_msg(is_de), true, "")),
+                    Some(db) => db
+                        .complete_task_and_recur_from_date(task_id as i64, &today_ymd)
+                        .map_err(|e| s.make_err_toast(&e)),
+                };
+
+                match res {
+                    Err(err_toast) => (None, Some(err_toast)),
+                    Ok((new_done, next_id)) => {
+                        if new_done {
+                            android_bridge::cancel_reminder(task_id as i64);
+                        }
+                        if let Err(msg) = s.reload_all() {
+                            (None, Some(s.make_toast(msg, true, "")))
+                        } else {
+                            let mut toast_out = None;
+                            if new_done {
+                                if let Some(nid) = next_id {
+                                    if let Some(next_task) =
+                                        s.tasks.iter().find(|t| t.id == nid).cloned()
+                                    {
+                                        let sched_res =
+                                            s.schedule_task_reminder_if_needed(&next_task);
+                                        if sched_res == Some(false) {
+                                            toast_out = Some(s.make_toast(
+                                                reminder_not_scheduled_msg(is_de),
+                                                true,
+                                                "",
+                                            ));
+                                        } else {
+                                            let msg = if is_de {
+                                                "Erledigt · Nächste Wiederholung geplant"
+                                            } else {
+                                                "Completed · Next occurrence created"
+                                            };
+                                            toast_out = Some(s.make_toast(msg, false, ""));
+                                        }
+                                    }
+                                }
+                            } else if let Some(task) =
+                                s.tasks.iter().find(|t| t.id == task_id as i64).cloned()
+                            {
+                                if s.schedule_task_reminder_if_needed(&task) == Some(false) {
+                                    toast_out = Some(s.make_toast(
+                                        reminder_not_scheduled_msg(is_de),
+                                        true,
+                                        "",
+                                    ));
+                                }
+                            }
+                            let snap = s.build_ui_snapshot(ed_cat);
+                            (Some(snap), toast_out)
+                        }
+                    }
+                }
+            };
+
+            if let Some(snap) = ui_snap {
+                apply_ui_snapshot(&ui, snap);
+            }
+            if let Some(t) = opt_toast {
+                apply_toast(&ui, &toast_timer, &state, t);
+            }
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        let toast_timer = toast_timer.clone();
+        ui.on_delete_task(move |task_id| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let ed_cat = ui.get_editor_category_id();
+            let id = task_id as i64;
+
+            let (ui_snap, toast) = {
+                let mut s = state.borrow_mut();
+                let is_de = s.is_de();
+                let res = match s.db.as_ref() {
+                    None => Err(s.make_toast(db_unavailable_msg(is_de), true, "")),
+                    Some(db) => db.soft_delete_task(id).map_err(|e| s.make_err_toast(&e)),
+                };
+                match res {
+                    Err(et) => (None, et),
+                    Ok(()) => {
+                        android_bridge::cancel_reminder(id);
+                        s.pending_undo = Some(UndoAction::RestoreTask(id));
+                        if let Err(msg) = s.reload_all() {
+                            (None, s.make_toast(msg, true, ""))
+                        } else {
+                            let snap = s.build_ui_snapshot(ed_cat);
+                            let msg = if is_de {
+                                "Aufgabe in Papierkorb verschoben"
+                            } else {
+                                "Task moved to Trash"
+                            };
+                            let undo_lbl = if is_de { "Rückgängig" } else { "Undo" };
+                            (Some(snap), s.make_toast(msg, false, undo_lbl))
+                        }
+                    }
+                }
+            };
+
+            if let Some(snap) = ui_snap {
+                apply_ui_snapshot(&ui, snap);
+            }
+            apply_toast(&ui, &toast_timer, &state, toast);
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        let toast_timer = toast_timer.clone();
+        ui.on_clear_completed_tasks(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let ed_cat = ui.get_editor_category_id();
+
+            let (ui_snap, toast) = {
+                let mut s = state.borrow_mut();
+                let is_de = s.is_de();
+                let res = match s.db.as_ref() {
+                    None => Err(s.make_toast(db_unavailable_msg(is_de), true, "")),
+                    Some(db) => db
+                        .clear_completed_tasks()
+                        .map_err(|e| s.make_err_toast(&e)),
+                };
+                match res {
+                    Err(et) => (None, et),
+                    Ok(ids) => {
+                        for id in &ids {
+                            android_bridge::cancel_reminder(*id);
+                        }
+                        if !ids.is_empty() {
+                            s.pending_undo = Some(UndoAction::RestoreTasks(ids.clone()));
+                        }
+                        if let Err(msg) = s.reload_all() {
+                            (None, s.make_toast(msg, true, ""))
+                        } else {
+                            let snap = s.build_ui_snapshot(ed_cat);
+                            let t = if ids.is_empty() {
+                                s.make_toast(
+                                    if is_de {
+                                        "Keine erledigten Aufgaben vorhanden"
+                                    } else {
+                                        "No completed tasks to clear"
+                                    },
+                                    false,
+                                    "",
+                                )
+                            } else {
+                                let msg = if is_de {
+                                    format!("{} erledigte Aufgabe(n) gelöscht", ids.len())
+                                } else {
+                                    format!("Cleared {} completed task(s)", ids.len())
+                                };
+                                let undo_lbl = if is_de { "Rückgängig" } else { "Undo" };
+                                s.make_toast(msg, false, undo_lbl)
+                            };
+                            (Some(snap), t)
+                        }
+                    }
+                }
+            };
+
+            if let Some(snap) = ui_snap {
+                apply_ui_snapshot(&ui, snap);
+            }
+            apply_toast(&ui, &toast_timer, &state, toast);
+        });
+    }
+
+    // ---- Task Edit Modal callbacks ----
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        let toast_timer = toast_timer.clone();
+        ui.on_open_task_edit(move |task_id| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let id = task_id as i64;
+            let (edit_snap, err_toast) = {
+                let mut s = state.borrow_mut();
+                let is_de = s.is_de();
+                if let Some(snap) = s.build_task_edit_snapshot(id) {
+                    if let Some(t) = s.tasks.iter().find(|t| t.id == id).cloned() {
+                        s.task_edit_id = Some(t.id);
+                        s.task_edit_due_date = t.due_date;
+                        s.task_edit_due_time = t.due_time;
+                        s.task_edit_due_label_raw = t.due_label;
+                    }
+                    (Some(snap), None)
+                } else {
+                    (
+                        None,
+                        Some(s.make_toast(
+                            if is_de {
+                                "Aufgabe nicht gefunden"
+                            } else {
+                                "Task not found"
+                            },
+                            true,
+                            "",
+                        )),
+                    )
+                }
+            };
+
+            if let Some(snap) = edit_snap {
+                apply_task_edit(&ui, snap);
+            }
+            if let Some(t) = err_toast {
+                apply_toast(&ui, &toast_timer, &state, t);
+            }
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        ui.on_close_task_edit(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            {
+                let mut s = state.borrow_mut();
+                s.task_edit_id = None;
+                s.task_edit_due_date.clear();
+                s.task_edit_due_time.clear();
+                s.task_edit_due_label_raw.clear();
+            }
+            ui.set_task_edit_open(false);
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        ui.on_clear_task_edit_due(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            {
+                let mut s = state.borrow_mut();
+                s.task_edit_due_date.clear();
+                s.task_edit_due_time.clear();
+                s.task_edit_due_label_raw.clear();
+            }
+            ui.set_task_edit_due_label(SharedString::from(""));
+            ui.set_task_edit_lead_min(-1);
+            ui.set_task_edit_is_alarm(false);
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        ui.on_open_task_edit_calendar(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let cur_due_label = ui.get_task_edit_due_label().to_string();
+            let cur_lead = ui.get_task_edit_lead_min();
+            let cur_alarm = ui.get_task_edit_is_alarm();
+            let now = android_bridge::get_local_date_time();
+
+            let cal_snap = {
+                let mut s = state.borrow_mut();
+                s.take_cal_snapshot(CalendarTarget::TaskEdit, &cur_due_label, cur_lead, cur_alarm);
+                s.cal_target = CalendarTarget::TaskEdit;
+                s.cal_selection_cleared = false;
+
+                if let (Some((y, m, d)), Some((h, min))) = (
+                    calendar::parse_date_ymd(&s.task_edit_due_date),
+                    calendar::parse_time_hm(&s.task_edit_due_time),
+                ) {
+                    s.cal_view_year = y;
+                    s.cal_view_month = m;
+                    s.cal_sel_year = y;
+                    s.cal_sel_month = m;
+                    s.cal_sel_day = d;
+                    s.cal_hour = h;
+                    s.cal_minute = min;
+                    s.cal_lead_min = cur_lead;
+                } else {
+                    let (ny, nm, nd, nh, nmin) =
+                        calendar::add_minutes(now.0, now.1, now.2, now.3, now.4, 15);
+                    s.cal_view_year = ny;
+                    s.cal_view_month = nm;
+                    s.cal_sel_year = ny;
+                    s.cal_sel_month = nm;
+                    s.cal_sel_day = nd;
+                    s.cal_hour = nh;
+                    s.cal_minute = nmin;
+                    s.cal_lead_min = if cur_lead >= 0 { cur_lead } else { 10 };
+                }
+                s.build_calendar_snapshot(now)
+            };
+
+            apply_calendar_ui(&ui, cal_snap);
+            ui.set_cal_picker_open(true);
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        let toast_timer = toast_timer.clone();
+        ui.on_save_task_edit(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let task_id = ui.get_task_edit_id() as i64;
+            let title_raw = ui.get_task_edit_title().to_string();
+            let prio = Priority::from_i32(ui.get_task_edit_priority());
+            let cat_idx = ui.get_task_edit_category_idx();
+            let recurrence = TaskRecurrence::from_i32(ui.get_task_edit_recurrence());
+            let lead_min = ui.get_task_edit_lead_min();
+            let is_alarm = lead_min >= 0 && ui.get_task_edit_is_alarm();
+            let ed_cat = ui.get_editor_category_id();
+
+            let (close_modal, ui_snap, toast) = {
+                let mut s = state.borrow_mut();
+                let is_de = s.is_de();
+                let trimmed = title_raw.trim().to_string();
+                if trimmed.is_empty() {
+                    let msg = if is_de {
+                        "Aufgabentitel darf nicht leer sein"
+                    } else {
+                        "Task title cannot be empty"
+                    };
+                    (false, None, s.make_toast(msg, true, ""))
+                } else {
+                    let due_date = s.task_edit_due_date.clone();
+                    let due_time = s.task_edit_due_time.clone();
+                    let parsed_due = calendar::parse_date_ymd(&due_date)
+                        .zip(calendar::parse_time_hm(&due_time));
+
+                    if lead_min >= 0 && parsed_due.is_none() {
+                        let msg = if is_de {
+                            "Bitte Datum & Uhrzeit für die Erinnerung wählen"
+                        } else {
+                            "Please pick a date and time for the reminder"
+                        };
+                        (false, None, s.make_toast(msg, true, ""))
+                    } else {
+                        let cat_id = if cat_idx >= 0 {
+                            s.categories
+                                .get(cat_idx as usize)
+                                .map(|c| c.id)
+                                .unwrap_or(1)
+                        } else {
+                            1
+                        };
+                        let due_label = if !due_date.is_empty() {
+                            due_date.clone()
+                        } else {
+                            s.task_edit_due_label_raw.clone()
+                        };
+                        let existing_done = s
+                            .tasks
+                            .iter()
+                            .find(|t| t.id == task_id)
+                            .map(|t| t.is_done)
+                            .unwrap_or(false);
+
+                        let upd_res = match s.db.as_ref() {
+                            None => Err(s.make_toast(db_unavailable_msg(is_de), true, "")),
+                            Some(db) => db
+                                .update_task(
+                                    task_id,
+                                    &trimmed,
+                                    prio,
+                                    &due_label,
+                                    cat_id,
+                                    &due_date,
+                                    &due_time,
+                                    lead_min,
+                                    recurrence,
+                                    is_alarm,
+                                )
+                                .map_err(|e| s.make_err_toast(&e)),
+                        };
+
+                        match upd_res {
+                            Err(et) => (false, None, et),
+                            Ok(()) => {
+                                let mut reminder_failed = false;
+                                if existing_done || lead_min < 0 {
+                                    android_bridge::cancel_reminder(task_id);
+                                } else if let Some(((y, m, d), (h, min))) = parsed_due {
+                                    let ok = android_bridge::schedule_reminder(
+                                        task_id,
+                                        &trimmed,
+                                        y,
+                                        m,
+                                        d,
+                                        h,
+                                        min,
+                                        lead_min,
+                                        is_de,
+                                        is_alarm || prio == Priority::High,
+                                    );
+                                    if !ok {
+                                        reminder_failed = true;
+                                    }
+                                }
+
+                                s.task_edit_id = None;
+                                s.task_edit_due_date.clear();
+                                s.task_edit_due_time.clear();
+                                s.task_edit_due_label_raw.clear();
+
+                                if let Err(msg) = s.reload_all() {
+                                    (true, None, s.make_toast(msg, true, ""))
+                                } else {
+                                    let snap = s.build_ui_snapshot(ed_cat);
+                                    let t = if reminder_failed {
+                                        s.make_toast(reminder_not_scheduled_msg(is_de), true, "")
+                                    } else {
+                                        s.make_toast(
+                                            if is_de {
+                                                "Aufgabe aktualisiert"
+                                            } else {
+                                                "Task updated"
+                                            },
+                                            false,
+                                            "",
+                                        )
+                                    };
+                                    (true, Some(snap), t)
+                                }
+                            }
+                        }
+                    }
+                }
+            };
+
+            if close_modal {
+                ui.set_task_edit_open(false);
+            }
+            if let Some(snap) = ui_snap {
+                apply_ui_snapshot(&ui, snap);
+            }
+            apply_toast(&ui, &toast_timer, &state, toast);
+        });
+    }
+
+    // ---- Calendar & Reminder Picker callbacks ----
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        ui.on_open_calendar_picker(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let now = android_bridge::get_local_date_time();
+            let cal_snap = {
+                let mut s = state.borrow_mut();
+                let lead = s.cal_lead_min;
+                s.take_cal_snapshot(CalendarTarget::QuickAdd, "", lead, false);
+                s.cal_target = CalendarTarget::QuickAdd;
+                s.cal_selection_cleared = false;
+                if let Some(qs) = s.quick_schedule.clone() {
+                    s.cal_view_year = qs.year;
+                    s.cal_view_month = qs.month;
+                    s.cal_sel_year = qs.year;
+                    s.cal_sel_month = qs.month;
+                    s.cal_sel_day = qs.day;
+                    s.cal_hour = qs.hour;
+                    s.cal_minute = qs.minute;
+                    s.cal_lead_min = qs.lead_min;
+                } else {
+                    let (ny, nm, nd, nh, nmin) =
+                        calendar::add_minutes(now.0, now.1, now.2, now.3, now.4, 15);
+                    s.cal_view_year = ny;
+                    s.cal_view_month = nm;
+                    s.cal_sel_year = ny;
+                    s.cal_sel_month = nm;
+                    s.cal_sel_day = nd;
+                    s.cal_hour = nh;
+                    s.cal_minute = nmin;
+                    s.cal_lead_min = 10;
+                }
+                s.build_calendar_snapshot(now)
+            };
+            apply_calendar_ui(&ui, cal_snap);
+            ui.set_cal_picker_open(true);
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        ui.on_cal_prev_month(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let now = android_bridge::get_local_date_time();
+            let cal_snap = {
+                let mut s = state.borrow_mut();
+                if s.cal_view_month == 1 {
+                    s.cal_view_month = 12;
+                    s.cal_view_year -= 1;
+                } else {
+                    s.cal_view_month -= 1;
+                }
+                s.build_calendar_snapshot(now)
+            };
+            apply_calendar_ui(&ui, cal_snap);
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        ui.on_cal_next_month(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let now = android_bridge::get_local_date_time();
+            let cal_snap = {
+                let mut s = state.borrow_mut();
+                if s.cal_view_month == 12 {
+                    s.cal_view_month = 1;
+                    s.cal_view_year += 1;
+                } else {
+                    s.cal_view_month += 1;
+                }
+                s.build_calendar_snapshot(now)
+            };
+            apply_calendar_ui(&ui, cal_snap);
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        ui.on_cal_select_day(move |day| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let now = android_bridge::get_local_date_time();
+            let cal_snap = {
+                let mut s = state.borrow_mut();
+                let max_d = calendar::days_in_month(s.cal_view_year, s.cal_view_month);
+                s.cal_sel_year = s.cal_view_year;
+                s.cal_sel_month = s.cal_view_month;
+                s.cal_sel_day = day.clamp(1, max_d);
+                s.cal_selection_cleared = false;
+                s.build_calendar_snapshot(now)
+            };
+            apply_calendar_ui(&ui, cal_snap);
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        ui.on_cal_adjust_hour(move |delta| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let now = android_bridge::get_local_date_time();
+            let cal_snap = {
+                let mut s = state.borrow_mut();
+                s.cal_hour = (s.cal_hour + delta).rem_euclid(24);
+                if s.cal_selection_cleared || s.cal_sel_day <= 0 {
+                    s.cal_sel_year = s.cal_view_year;
+                    s.cal_sel_month = s.cal_view_month;
+                    s.cal_sel_day = now.2.clamp(1, calendar::days_in_month(s.cal_view_year, s.cal_view_month));
+                    s.cal_selection_cleared = false;
+                }
+                s.build_calendar_snapshot(now)
+            };
+            apply_calendar_ui(&ui, cal_snap);
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        ui.on_cal_adjust_minute(move |delta| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let now = android_bridge::get_local_date_time();
+            let cal_snap = {
+                let mut s = state.borrow_mut();
+                s.cal_minute = (s.cal_minute + delta).rem_euclid(60);
+                if s.cal_selection_cleared || s.cal_sel_day <= 0 {
+                    s.cal_sel_year = s.cal_view_year;
+                    s.cal_sel_month = s.cal_view_month;
+                    s.cal_sel_day = now.2.clamp(1, calendar::days_in_month(s.cal_view_year, s.cal_view_month));
+                    s.cal_selection_cleared = false;
+                }
+                s.build_calendar_snapshot(now)
+            };
+            apply_calendar_ui(&ui, cal_snap);
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        ui.on_cal_quick_offset(move |offset_min| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let now = android_bridge::get_local_date_time();
+            let cal_snap = {
+                let mut s = state.borrow_mut();
+                let (ny, nm, nd, nh, nmin) =
+                    calendar::add_minutes(now.0, now.1, now.2, now.3, now.4, offset_min);
+                s.cal_view_year = ny;
+                s.cal_view_month = nm;
+                s.cal_sel_year = ny;
+                s.cal_sel_month = nm;
+                s.cal_sel_day = nd;
+                s.cal_hour = nh;
+                s.cal_minute = nmin;
+                s.cal_selection_cleared = false;
+                if offset_min <= 1 {
+                    s.cal_lead_min = 0;
+                }
+                s.build_calendar_snapshot(now)
+            };
+            apply_calendar_ui(&ui, cal_snap);
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        ui.on_cal_set_lead(move |lead| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let now = android_bridge::get_local_date_time();
+            let cal_snap = {
+                let mut s = state.borrow_mut();
+                s.cal_lead_min = lead;
+                s.build_calendar_snapshot(now)
+            };
+            apply_calendar_ui(&ui, cal_snap);
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        ui.on_cal_apply(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let now = android_bridge::get_local_date_time();
+            let today = (now.0, now.1, now.2);
+
+            let (cal_snap, task_edit_update) = {
+                let mut s = state.borrow_mut();
+                let is_de = s.is_de();
+                s.cal_snapshot = None;
+                let cleared = s.cal_selection_cleared || s.cal_sel_day <= 0;
+
+                match s.cal_target {
+                    CalendarTarget::QuickAdd => {
+                        s.quick_schedule = if cleared {
+                            None
+                        } else {
+                            Some(QuickSchedule {
+                                year: s.cal_sel_year,
+                                month: s.cal_sel_month,
+                                day: s.cal_sel_day,
+                                hour: s.cal_hour,
+                                minute: s.cal_minute,
+                                lead_min: s.cal_lead_min,
+                            })
+                        };
+                        (s.build_calendar_snapshot(now), None)
+                    }
+                    CalendarTarget::TaskEdit => {
+                        let upd = if cleared {
+                            s.task_edit_due_date.clear();
+                            s.task_edit_due_time.clear();
+                            s.task_edit_due_label_raw.clear();
+                            (String::new(), -1, Some(false))
+                        } else {
+                            let d = format!(
+                                "{:04}-{:02}-{:02}",
+                                s.cal_sel_year, s.cal_sel_month, s.cal_sel_day
+                            );
+                            let t = format!("{:02}:{:02}", s.cal_hour, s.cal_minute);
+                            let short = calendar::format_due_short(
+                                s.cal_sel_year,
+                                s.cal_sel_month,
+                                s.cal_sel_day,
+                                s.cal_hour,
+                                s.cal_minute,
+                                today,
+                                is_de,
+                            );
+                            s.task_edit_due_date = d.clone();
+                            s.task_edit_due_time = t;
+                            s.task_edit_due_label_raw = d;
+                            let alarm_off = if s.cal_lead_min < 0 { Some(false) } else { None };
+                            (short, s.cal_lead_min, alarm_off)
+                        };
+                        (s.build_calendar_snapshot(now), Some(upd))
+                    }
+                }
+            };
+
+            apply_calendar_ui(&ui, cal_snap);
+            if let Some((lbl, lead, alarm_opt)) = task_edit_update {
+                ui.set_task_edit_due_label(SharedString::from(lbl));
+                ui.set_task_edit_lead_min(lead);
+                if let Some(a) = alarm_opt {
+                    ui.set_task_edit_is_alarm(a);
+                }
+            }
+            ui.set_cal_picker_open(false);
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        ui.on_cal_clear(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let picker_open = ui.get_cal_picker_open();
+            let now = android_bridge::get_local_date_time();
+
+            let cal_snap = {
+                let mut s = state.borrow_mut();
+                s.cal_sel_year = 0;
+                s.cal_sel_month = 0;
+                s.cal_sel_day = 0;
+                s.cal_lead_min = -1;
+                s.cal_selection_cleared = true;
+                // If called from the Quick-Add schedule chip's `✕` button (outside the modal), clear schedule directly.
+                if !picker_open {
+                    s.quick_schedule = None;
+                }
+                s.build_calendar_snapshot(now)
+            };
+            // Note: Do NOT close `cal_picker_open` here! User can still Cancel (rollback) or pick a new date & Apply.
+            apply_calendar_ui(&ui, cal_snap);
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        ui.on_cal_cancel(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let now = android_bridge::get_local_date_time();
+            let (cal_snap, restored_task_edit) = {
+                let mut s = state.borrow_mut();
+                let restored = s.restore_cal_snapshot();
+                let te = restored.and_then(|snap| {
+                    if snap.target == CalendarTarget::TaskEdit {
+                        Some((
+                            snap.task_edit_due_label_display,
+                            snap.task_edit_lead_min,
+                            snap.task_edit_is_alarm,
+                        ))
+                    } else {
+                        None
+                    }
+                });
+                (s.build_calendar_snapshot(now), te)
+            };
+
+            apply_calendar_ui(&ui, cal_snap);
+            if let Some((due_lbl, lead, alarm)) = restored_task_edit {
+                ui.set_task_edit_due_label(SharedString::from(due_lbl));
+                ui.set_task_edit_lead_min(lead);
+                ui.set_task_edit_is_alarm(alarm);
+            }
+            ui.set_cal_picker_open(false);
+        });
+    }
+
+    // ---- Personalization callbacks ----
+    fn update_app_setting(
+        ui: &MainWindow,
+        state: &Rc<RefCell<AppState>>,
+        toast_timer: &Rc<Timer>,
+        mutate: impl FnOnce(&mut AppSettings) -> Box<dyn FnOnce(&mut AppSettings)>,
+    ) {
+        let ed_cat = ui.get_editor_category_id();
+        let (ui_snap, err_toast) = {
+            let mut s = state.borrow_mut();
+            let rollback = mutate(&mut s.settings);
+            let is_de = s.is_de();
+            let save_res = match s.db.as_ref() {
+                None => Err(s.make_toast(db_unavailable_msg(is_de), true, "")),
+                Some(db) => db.save_settings(&s.settings).map_err(|e| s.make_err_toast(&e)),
+            };
+            if let Err(et) = save_res {
+                rollback(&mut s.settings);
+                (Some(s.build_ui_snapshot(ed_cat)), Some(et))
+            } else {
+                (Some(s.build_ui_snapshot(ed_cat)), None)
+            }
+        };
+        if let Some(snap) = ui_snap {
+            apply_ui_snapshot(ui, snap);
+        }
+        if let Some(et) = err_toast {
+            apply_toast(ui, toast_timer, state, et);
+        }
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        let toast_timer = toast_timer.clone();
+        ui.on_set_dark_mode(move |dark| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            update_app_setting(&ui, &state, &toast_timer, |settings| {
+                let prev = settings.dark_mode;
+                settings.dark_mode = dark;
+                Box::new(move |s| s.dark_mode = prev)
+            });
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        let toast_timer = toast_timer.clone();
+        ui.on_set_accent_index(move |idx| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            update_app_setting(&ui, &state, &toast_timer, |settings| {
+                let prev = settings.accent_index;
+                settings.accent_index = idx;
+                Box::new(move |s| s.accent_index = prev)
+            });
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        let toast_timer = toast_timer.clone();
+        ui.on_set_font_scale(move |scale| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            update_app_setting(&ui, &state, &toast_timer, |settings| {
+                let prev = settings.font_scale_index;
+                settings.font_scale_index = scale;
+                Box::new(move |s| s.font_scale_index = prev)
+            });
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        let toast_timer = toast_timer.clone();
+        ui.on_set_language_index(move |lang| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let ed_cat = ui.get_editor_category_id();
+            let cur_draft = ui.get_vault_name_draft().to_string();
+
+            let (ui_snap, new_draft, err_toast) = {
+                let mut s = state.borrow_mut();
+                let prev_lang = s.settings.language_index;
+                let prev_displayed = localize_vault_name(&s.settings.vault_name, prev_lang == 1);
+                s.settings.language_index = lang;
+                let is_de = s.is_de();
+                let save_res = match s.db.as_ref() {
+                    None => Err(s.make_toast(db_unavailable_msg(is_de), true, "")),
+                    Some(db) => db.save_settings(&s.settings).map_err(|e| s.make_err_toast(&e)),
+                };
+                if let Err(et) = save_res {
+                    s.settings.language_index = prev_lang;
+                    (Some(s.build_ui_snapshot(ed_cat)), None, Some(et))
+                } else {
+                    let next_draft = if cur_draft == prev_displayed {
+                        Some(localize_vault_name(&s.settings.vault_name, is_de))
+                    } else {
+                        None
+                    };
+                    if !s.vault_locked {
+                        s.reschedule_all_pending_reminders();
+                    }
+                    (Some(s.build_ui_snapshot(ed_cat)), next_draft, None)
+                }
+            };
+            if let Some(snap) = ui_snap {
+                apply_ui_snapshot(&ui, snap);
+            }
+            if let Some(d) = new_draft {
+                ui.set_vault_name_draft(SharedString::from(d));
+            }
+            if let Some(et) = err_toast {
+                apply_toast(&ui, &toast_timer, &state, et);
+            }
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        let toast_timer = toast_timer.clone();
+        ui.on_save_vault_name(move |name| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let ed_cat = ui.get_editor_category_id();
+            let trimmed = name.trim().to_string();
+
+            let (new_draft, ui_snap, toast) = {
+                let mut s = state.borrow_mut();
+                let is_de = s.is_de();
+                if trimmed.is_empty() {
+                    let restored_draft = localize_vault_name(&s.settings.vault_name, is_de);
+                    let msg = if is_de {
+                        "Notizbuchname darf nicht leer sein"
+                    } else {
+                        "Vault name cannot be empty"
+                    };
+                    (Some(restored_draft), None, s.make_toast(msg, true, ""))
+                } else {
+                    let prev_name = s.settings.vault_name.clone();
+                    s.settings.vault_name = trimmed;
+                    let save_res = match s.db.as_ref() {
+                        None => Err(s.make_toast(db_unavailable_msg(is_de), true, "")),
+                        Some(db) => db.save_settings(&s.settings).map_err(|e| s.make_err_toast(&e)),
+                    };
+                    match save_res {
+                        Err(et) => {
+                            s.settings.vault_name = prev_name;
+                            (None, None, et)
+                        }
+                        Ok(()) => {
+                            let localized = localize_vault_name(&s.settings.vault_name, is_de);
+                            let snap = s.build_ui_snapshot(ed_cat);
+                            let msg = if is_de {
+                                "Notizbuchname aktualisiert"
+                            } else {
+                                "Vault name updated"
+                            };
+                            (Some(localized), Some(snap), s.make_toast(msg, false, ""))
+                        }
+                    }
+                }
+            };
+
+            if let Some(d) = new_draft {
+                ui.set_vault_name_draft(SharedString::from(d));
+            }
+            if let Some(snap) = ui_snap {
+                apply_ui_snapshot(&ui, snap);
+            }
+            apply_toast(&ui, &toast_timer, &state, toast);
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        let toast_timer = toast_timer.clone();
+        ui.on_add_category(move |name, color_idx| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let trimmed = name.trim().to_string();
+            if trimmed.is_empty() {
+                return;
+            }
+            let hex = SWATCH_HEXES[(color_idx.clamp(0, 5)) as usize];
+            let ed_cat = ui.get_editor_category_id();
+
+            let (clear_input, ui_snap, toast) = {
+                let mut s = state.borrow_mut();
+                let is_de = s.is_de();
+                let trimmed_lower = trimmed.to_lowercase();
+                let duplicate = s.categories.iter().any(|c| {
+                    c.name.to_lowercase() == trimmed_lower
+                        || localize_category_name(&c.name, is_de).to_lowercase() == trimmed_lower
+                });
+                if duplicate {
+                    let msg = if is_de {
+                        format!("Kategorie '{trimmed}' existiert bereits")
+                    } else {
+                        format!("Category '{trimmed}' already exists")
+                    };
+                    (false, None, s.make_toast(msg, true, ""))
+                } else {
+                    let add_res = match s.db.as_ref() {
+                        None => Err(s.make_toast(db_unavailable_msg(is_de), true, "")),
+                        Some(db) => db.add_category(&trimmed, hex).map_err(|e| s.make_err_toast(&e)),
+                    };
+                    match add_res {
+                        Err(et) => (false, None, et),
+                        Ok(_) => {
+                            if let Err(msg) = s.reload_all() {
+                                (true, None, s.make_toast(msg, true, ""))
+                            } else {
+                                let snap = s.build_ui_snapshot(ed_cat);
+                                let msg = if is_de {
+                                    format!("Kategorie '{trimmed}' hinzugefügt")
+                                } else {
+                                    format!("Category '{trimmed}' added")
+                                };
+                                (true, Some(snap), s.make_toast(msg, false, ""))
+                            }
+                        }
+                    }
+                }
+            };
+
+            if clear_input {
+                ui.set_new_cat_name(SharedString::from(""));
+            }
+            if let Some(snap) = ui_snap {
+                apply_ui_snapshot(&ui, snap);
+            }
+            apply_toast(&ui, &toast_timer, &state, toast);
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        let toast_timer = toast_timer.clone();
+        ui.on_delete_category(move |cat_id| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let reset_new_task_cat = ui.get_new_task_category_id() == cat_id;
+            let reset_ed_cat = ui.get_editor_category_id() == cat_id;
+            let ed_cat = if reset_ed_cat { 1 } else { ui.get_editor_category_id() };
+
+            let (reset_note_filter, reset_task_filter, ui_snap, toast) = {
+                let mut s = state.borrow_mut();
+                let is_de = s.is_de();
+                let del_res = match s.db.as_ref() {
+                    None => Err(s.make_toast(db_unavailable_msg(is_de), true, "")),
+                    Some(db) => db
+                        .delete_category(cat_id as i64)
+                        .map_err(|e| s.make_err_toast(&e)),
+                };
+                match del_res {
+                    Err(et) => (false, false, None, et),
+                    Ok(()) => {
+                        let rn = if s.selected_note_category == cat_id as i64 {
+                            s.selected_note_category = 0;
+                            true
+                        } else {
+                            false
+                        };
+                        let rt = if s.selected_task_category == cat_id as i64 {
+                            s.selected_task_category = 0;
+                            s.persist_setting_kv(KV_TASK_CATEGORY_ID, "0");
+                            true
+                        } else {
+                            false
+                        };
+                        if let Err(msg) = s.reload_all() {
+                            (rn, rt, None, s.make_toast(msg, true, ""))
+                        } else {
+                            let snap = s.build_ui_snapshot(ed_cat);
+                            let msg = if is_de {
+                                "Kategorie entfernt"
+                            } else {
+                                "Category removed"
+                            };
+                            (rn, rt, Some(snap), s.make_toast(msg, false, ""))
+                        }
+                    }
+                }
+            };
+
+            if reset_note_filter {
+                ui.set_selected_note_category(0);
+            }
+            if reset_task_filter {
+                ui.set_selected_task_category(0);
+            }
+            if reset_new_task_cat {
+                ui.set_new_task_category_id(1);
+            }
+            if reset_ed_cat {
+                ui.set_editor_category_id(1);
+            }
+            if let Some(snap) = ui_snap {
+                apply_ui_snapshot(&ui, snap);
+            }
+            apply_toast(&ui, &toast_timer, &state, toast);
+        });
+    }
+
+    // ---- Status / Undo callbacks ----
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        let toast_timer = toast_timer.clone();
+        ui.on_dismiss_banner(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                clear_status_ui(&ui, &toast_timer, &state);
+            }
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        let toast_timer = toast_timer.clone();
+        ui.on_dismiss_status(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                clear_status_ui(&ui, &toast_timer, &state);
+            }
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        let toast_timer = toast_timer.clone();
+        ui.on_status_action(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            toast_timer.stop();
+            let ed_cat = ui.get_editor_category_id();
+            let trash_open = ui.get_trash_open();
+
+            let (ui_snap, trash_snap, follow_up_toast) = {
+                let mut s = state.borrow_mut();
+                let is_de = s.is_de();
+                let Some(action) = s.pending_undo.take() else {
+                    return;
+                };
+                let res: Result<Option<ToastRequest>, ToastRequest> = match s.db.as_ref() {
+                    None => Err(s.make_toast(db_unavailable_msg(is_de), true, "")),
+                    Some(db) => match action {
+                        UndoAction::RestoreNote(id) => {
+                            db.restore_note(id).map(|()| None).map_err(|e| s.make_err_toast(&e))
+                        }
+                        UndoAction::RestoreTask(id) => {
+                            if let Err(e) = db.restore_task(id) {
+                                Err(s.make_err_toast(&e))
+                            } else {
+                                Ok(None)
+                            }
+                        }
+                        UndoAction::RestoreTasks(ids) => {
+                            let mut err = None;
+                            for id in ids {
+                                if let Err(e) = db.restore_task(id) {
+                                    err = Some(s.make_err_toast(&e));
+                                    break;
+                                }
+                            }
+                            if let Some(et) = err {
+                                Err(et)
+                            } else {
+                                Ok(None)
+                            }
+                        }
+                    },
+                };
+
+                match res {
+                    Err(et) => (None, None, Some(et)),
+                    Ok(_) => {
+                        if let Err(msg) = s.reload_all() {
+                            (None, None, Some(s.make_toast(msg, true, "")))
+                        } else {
+                            // Reschedule reminders for any open tasks restored
+                            s.reschedule_all_pending_reminders();
+                            let snap = s.build_ui_snapshot(ed_cat);
+                            let t_snap = if trash_open {
+                                s.build_trash_snapshot().ok()
+                            } else {
+                                None
+                            };
+                            let msg = if is_de {
+                                "Wiederhergestellt"
+                            } else {
+                                "Restored"
+                            };
+                            (Some(snap), t_snap, Some(s.make_toast(msg, false, "")))
+                        }
+                    }
+                }
+            };
+
+            ui.set_status_action_label(SharedString::from(""));
+            ui.set_status_is_error(false);
+            if let Some(snap) = ui_snap {
+                apply_ui_snapshot(&ui, snap);
+            }
+            if let Some(ts) = trash_snap {
+                apply_trash_snapshot(&ui, ts);
+            }
+
+            // app.slint clears `root.status-banner = ""` immediately after `status-action()` returns.
+            // Schedule post-undo toast on the next event loop tick so it isn't wiped out.
+            if let Some(toast) = follow_up_toast {
+                let ui_weak2 = ui.as_weak();
+                let toast_timer2 = toast_timer.clone();
+                let state2 = state.clone();
+                Timer::single_shot(Duration::from_millis(10), move || {
+                    if let Some(ui2) = ui_weak2.upgrade() {
+                        apply_toast(&ui2, &toast_timer2, &state2, toast);
+                    }
+                });
+            }
+        });
+    }
+
+    // ---- Trash (Papierkorb) callbacks ----
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        let toast_timer = toast_timer.clone();
+        ui.on_open_trash(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let res = {
+                let s = state.borrow();
+                s.build_trash_snapshot()
+            };
+            match res {
+                Ok(snap) => {
+                    apply_trash_snapshot(&ui, snap);
+                    ui.set_trash_open(true);
+                }
+                Err(toast) => {
+                    let mut s = state.borrow_mut();
+                    s.toast_seq = toast.seq;
+                    drop(s);
+                    apply_toast(&ui, &toast_timer, &state, toast);
+                }
+            }
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_close_trash(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_trash_open(false);
+            }
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        let toast_timer = toast_timer.clone();
+        ui.on_restore_trash_item(move |is_note, id| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let ed_cat = ui.get_editor_category_id();
+            let item_id = id as i64;
+
+            let (ui_snap, trash_snap, toast) = {
+                let mut s = state.borrow_mut();
+                let is_de = s.is_de();
+                let res = match s.db.as_ref() {
+                    None => Err(s.make_toast(db_unavailable_msg(is_de), true, "")),
+                    Some(db) => {
+                        if is_note {
+                            db.restore_note(item_id).map_err(|e| s.make_err_toast(&e))
+                        } else {
+                            db.restore_task(item_id).map_err(|e| s.make_err_toast(&e))
+                        }
+                    }
+                };
+                match res {
+                    Err(et) => (None, None, et),
+                    Ok(()) => {
+                        if let Err(msg) = s.reload_all() {
+                            (None, None, s.make_toast(msg, true, ""))
+                        } else {
+                            let mut reminder_failed = false;
+                            if !is_note {
+                                if let Some(task) =
+                                    s.tasks.iter().find(|t| t.id == item_id).cloned()
+                                {
+                                    if s.schedule_task_reminder_if_needed(&task) == Some(false) {
+                                        reminder_failed = true;
+                                    }
+                                }
+                            }
+                            let snap = s.build_ui_snapshot(ed_cat);
+                            let ts = s.build_trash_snapshot().ok();
+                            let t = if reminder_failed {
+                                s.make_toast(reminder_not_scheduled_msg(is_de), true, "")
+                            } else {
+                                s.make_toast(
+                                    if is_de {
+                                        "Element wiederhergestellt"
+                                    } else {
+                                        "Item restored"
+                                    },
+                                    false,
+                                    "",
+                                )
+                            };
+                            (Some(snap), ts, t)
+                        }
+                    }
+                }
+            };
+
+            if let Some(snap) = ui_snap {
+                apply_ui_snapshot(&ui, snap);
+            }
+            if let Some(ts) = trash_snap {
+                apply_trash_snapshot(&ui, ts);
+            }
+            apply_toast(&ui, &toast_timer, &state, toast);
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        let toast_timer = toast_timer.clone();
+        ui.on_purge_trash_item(move |is_note, id| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let ed_cat = ui.get_editor_category_id();
+            let item_id = id as i64;
+
+            let (ui_snap, trash_snap, toast) = {
+                let mut s = state.borrow_mut();
+                let is_de = s.is_de();
+                let res = match s.db.as_ref() {
+                    None => Err(s.make_toast(db_unavailable_msg(is_de), true, "")),
+                    Some(db) => {
+                        if is_note {
+                            db.purge_note(item_id).map_err(|e| s.make_err_toast(&e))
+                        } else {
+                            android_bridge::cancel_reminder(item_id);
+                            db.purge_task(item_id).map_err(|e| s.make_err_toast(&e))
+                        }
+                    }
+                };
+                match res {
+                    Err(et) => (None, None, et),
+                    Ok(()) => {
+                        if let Err(msg) = s.reload_all() {
+                            (None, None, s.make_toast(msg, true, ""))
+                        } else {
+                            let snap = s.build_ui_snapshot(ed_cat);
+                            let ts = s.build_trash_snapshot().ok();
+                            let t = s.make_toast(
+                                if is_de {
+                                    "Endgültig gelöscht"
+                                } else {
+                                    "Deleted permanently"
+                                },
+                                false,
+                                "",
+                            );
+                            (Some(snap), ts, t)
+                        }
+                    }
+                }
+            };
+
+            if let Some(snap) = ui_snap {
+                apply_ui_snapshot(&ui, snap);
+            }
+            if let Some(ts) = trash_snap {
+                apply_trash_snapshot(&ui, ts);
+            }
+            apply_toast(&ui, &toast_timer, &state, toast);
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        let toast_timer = toast_timer.clone();
+        ui.on_empty_trash(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let ed_cat = ui.get_editor_category_id();
+
+            let (ui_snap, trash_snap, toast) = {
+                let mut s = state.borrow_mut();
+                let is_de = s.is_de();
+                let res = match s.db.as_ref() {
+                    None => Err(s.make_toast(db_unavailable_msg(is_de), true, "")),
+                    Some(db) => {
+                        if let Ok(deleted_tasks) = db.list_deleted_tasks() {
+                            for dt in deleted_tasks {
+                                android_bridge::cancel_reminder(dt.id);
+                            }
+                        }
+                        db.empty_trash().map_err(|e| s.make_err_toast(&e))
+                    }
+                };
+                match res {
+                    Err(et) => (None, None, et),
+                    Ok((n_cnt, t_cnt)) => {
+                        if let Err(msg) = s.reload_all() {
+                            (None, None, s.make_toast(msg, true, ""))
+                        } else {
+                            let total = n_cnt + t_cnt;
+                            let snap = s.build_ui_snapshot(ed_cat);
+                            let ts = TrashUiSnapshot {
+                                items: Vec::new(),
+                                count: 0,
+                            };
+                            let msg = if is_de {
+                                format!("{total} Element(e) endgültig gelöscht")
+                            } else {
+                                format!("Permanently deleted {total} item(s)")
+                            };
+                            (Some(snap), Some(ts), s.make_toast(msg, false, ""))
+                        }
+                    }
+                }
+            };
+
+            if let Some(snap) = ui_snap {
+                apply_ui_snapshot(&ui, snap);
+            }
+            if let Some(ts) = trash_snap {
+                apply_trash_snapshot(&ui, ts);
+            }
+            apply_toast(&ui, &toast_timer, &state, toast);
+        });
+    }
+
+    // ---- Vault Lock & Security callbacks ----
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        let autosave_timer = autosave_timer.clone();
+        let toast_timer = toast_timer.clone();
+        ui.on_unlock_vault(move |pw| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let ed_cat = ui.get_editor_category_id();
+            let (unlocked, lock_err, ui_snap, draft_name) = {
+                let mut s = state.borrow_mut();
+                let is_de = s.is_de();
+                let res = match s.db.as_mut() {
+                    None => Err(db_unavailable_msg(is_de)),
+                    Some(db) => db
+                        .unlock_vault(&pw)
+                        .map_err(|e| format_vault_error(&e, is_de)),
+                };
+                match res {
+                    Err(err_msg) => (false, Some(err_msg), None, None),
+                    Ok(()) => {
+                        s.vault_locked = false;
+                        match s.reload_all() {
+                            Err(msg) => (true, Some(msg), None, None),
+                            Ok(()) => {
+                                s.reschedule_all_pending_reminders();
+                                let snap = s.build_ui_snapshot(ed_cat);
+                                let draft = localize_vault_name(&s.settings.vault_name, s.is_de());
+                                (true, None, Some(snap), Some(draft))
+                            }
+                        }
+                    }
+                }
+            };
+
+            if unlocked {
+                ui.set_vault_lock_error(SharedString::from(""));
+                ui.set_lock_password_draft(SharedString::from(""));
+                ui.set_vault_locked(false);
+                if let Some(snap) = ui_snap {
+                    apply_ui_snapshot(&ui, snap);
+                }
+                if let Some(d) = draft_name {
+                    ui.set_vault_name_draft(SharedString::from(d));
+                }
+                process_pending_android_intents(&ui, &state, &autosave_timer, &toast_timer);
+            } else if let Some(err) = lock_err {
+                ui.set_vault_lock_error(SharedString::from(err));
+            }
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        let autosave_timer = autosave_timer.clone();
+        let toast_timer = toast_timer.clone();
+        ui.on_lock_vault_now(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            if let Err(toast) = flush_editor_before_switch(&ui, &state, &autosave_timer) {
+                apply_toast(&ui, &toast_timer, &state, toast);
+            }
+            autosave_timer.stop();
+            clear_status_ui(&ui, &toast_timer, &state);
+
+            let (ui_snap, err_toast) = {
+                let mut s = state.borrow_mut();
+                let is_de = s.is_de();
+                let has_lock = s
+                    .db
+                    .as_ref()
+                    .and_then(|db| db.has_vault_lock().ok())
+                    .unwrap_or(false);
+                if !has_lock {
+                    let msg = if is_de {
+                        "Bitte zuerst ein Passwort festlegen"
+                    } else {
+                        "Please set a passphrase first"
+                    };
+                    (None, Some(s.make_toast(msg, true, "")))
+                } else {
+                    if let Some(ref mut db) = s.db {
+                        db.lock_vault();
+                    }
+                    s.vault_locked = true;
+                    s.vault_lock_enabled = true;
+                    s.clear_decrypted_memory();
+                    (Some(s.build_ui_snapshot(1)), None)
+                }
+            };
+
+            if let Some(err) = err_toast {
+                apply_toast(&ui, &toast_timer, &state, err);
+                return;
+            }
+
+            ui.set_editor_open(false);
+            ui.set_editor_note_id(-1);
+            ui.set_editor_title(SharedString::from(""));
+            ui.set_editor_content(SharedString::from(""));
+            ui.set_editor_preview_mode(false);
+            ui.set_editor_preview_blocks(ModelRc::new(VecModel::from(Vec::<MarkdownBlockData>::new())));
+            ui.set_editor_tags(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
+            ui.set_editor_outgoing_links(ModelRc::new(VecModel::from(Vec::<LinkedNoteItem>::new())));
+            ui.set_editor_backlinks(ModelRc::new(VecModel::from(Vec::<LinkedNoteItem>::new())));
+            ui.set_can_navigate_back(false);
+            ui.set_task_edit_open(false);
+            ui.set_trash_open(false);
+            ui.set_trash_items(ModelRc::new(VecModel::from(Vec::<TrashItemData>::new())));
+            ui.set_cal_picker_open(false);
+            ui.set_vault_lock_error(SharedString::from(""));
+            ui.set_lock_password_draft(SharedString::from(""));
+            if let Some(snap) = ui_snap {
+                apply_ui_snapshot(&ui, snap);
+            }
+            ui.set_vault_locked(true);
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        let toast_timer = toast_timer.clone();
+        ui.on_enable_vault_lock(move |pw| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let ed_cat = ui.get_editor_category_id();
+            let (ui_snap, toast) = {
+                let mut s = state.borrow_mut();
+                let is_de = s.is_de();
+                let res = match s.db.as_mut() {
+                    None => Err(s.make_toast(db_unavailable_msg(is_de), true, "")),
+                    Some(db) => db
+                        .enable_vault_lock(&pw)
+                        .map_err(|e| s.make_err_toast(&e)),
+                };
+                match res {
+                    Err(et) => (None, et),
+                    Ok(()) => {
+                        if let Err(msg) = s.reload_all() {
+                            (None, s.make_toast(msg, true, ""))
+                        } else {
+                            let snap = s.build_ui_snapshot(ed_cat);
+                            let msg = if is_de {
+                                "Tresor-Verschlüsselung aktiviert"
+                            } else {
+                                "Vault encryption enabled"
+                            };
+                            (Some(snap), s.make_toast(msg, false, ""))
+                        }
+                    }
+                }
+            };
+            if let Some(snap) = ui_snap {
+                apply_ui_snapshot(&ui, snap);
+            }
+            apply_toast(&ui, &toast_timer, &state, toast);
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        let toast_timer = toast_timer.clone();
+        ui.on_change_vault_passphrase(move |old_pw, new_pw| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let ed_cat = ui.get_editor_category_id();
+            let (ui_snap, toast) = {
+                let mut s = state.borrow_mut();
+                let is_de = s.is_de();
+                let res = match s.db.as_mut() {
+                    None => Err(s.make_toast(db_unavailable_msg(is_de), true, "")),
+                    Some(db) => db
+                        .change_vault_passphrase(&old_pw, &new_pw)
+                        .map_err(|e| s.make_err_toast(&e)),
+                };
+                match res {
+                    Err(et) => (None, et),
+                    Ok(()) => {
+                        if let Err(msg) = s.reload_all() {
+                            (None, s.make_toast(msg, true, ""))
+                        } else {
+                            let snap = s.build_ui_snapshot(ed_cat);
+                            let msg = if is_de {
+                                "Passwort erfolgreich geändert"
+                            } else {
+                                "Passphrase updated"
+                            };
+                            (Some(snap), s.make_toast(msg, false, ""))
+                        }
+                    }
+                }
+            };
+            if let Some(snap) = ui_snap {
+                apply_ui_snapshot(&ui, snap);
+            }
+            apply_toast(&ui, &toast_timer, &state, toast);
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        let toast_timer = toast_timer.clone();
+        ui.on_disable_vault_lock(move |pw| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let ed_cat = ui.get_editor_category_id();
+            let (ui_snap, toast) = {
+                let mut s = state.borrow_mut();
+                let is_de = s.is_de();
+                let res = match s.db.as_mut() {
+                    None => Err(s.make_toast(db_unavailable_msg(is_de), true, "")),
+                    Some(db) => db
+                        .disable_vault_lock(&pw)
+                        .map_err(|e| s.make_err_toast(&e)),
+                };
+                match res {
+                    Err(et) => (None, et),
+                    Ok(()) => {
+                        s.vault_locked = false;
+                        s.vault_lock_enabled = false;
+                        if let Err(msg) = s.reload_all() {
+                            (None, s.make_toast(msg, true, ""))
+                        } else {
+                            let snap = s.build_ui_snapshot(ed_cat);
+                            let msg = if is_de {
+                                "Tresor-Sperre entfernt"
+                            } else {
+                                "Vault lock removed"
+                            };
+                            (Some(snap), s.make_toast(msg, false, ""))
+                        }
+                    }
+                }
+            };
+            if let Some(snap) = ui_snap {
+                apply_ui_snapshot(&ui, snap);
+            }
+            apply_toast(&ui, &toast_timer, &state, toast);
+        });
+    }
+
+    // ---- Backup Export / Import & Android Permission Settings ----
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        let toast_timer = toast_timer.clone();
+        ui.on_export_vault_backup(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let (y, m, d, _, _) = android_bridge::get_local_date_time();
+
+            let (export_payload, err_toast) = {
+                let mut s = state.borrow_mut();
+                let is_de = s.is_de();
+                match s.db.as_ref() {
+                    None => (None, Some(s.make_toast(db_unavailable_msg(is_de), true, ""))),
+                    Some(db) => match db.export_vault_json() {
+                        Ok(json) => {
+                            let filename = format!("vaultnotes-backup-{y:04}-{m:02}-{d:02}.json");
+                            (Some((filename, json, is_de)), None)
+                        }
+                        Err(e) => (None, Some(s.make_err_toast(&e))),
+                    },
+                }
+            };
+
+            if let Some(et) = err_toast {
+                apply_toast(&ui, &toast_timer, &state, et);
+                return;
+            }
+            if let Some((filename, json, is_de)) = export_payload {
+                let started = android_bridge::start_export_document(&filename, &json);
+                let toast = {
+                    let mut s = state.borrow_mut();
+                    if started {
+                        s.saf_export_pending = true;
+                        s.make_toast(
+                            if is_de {
+                                "Speicherort für Backup wählen..."
+                            } else {
+                                "Choose export location..."
+                            },
+                            false,
+                            "",
+                        )
+                    } else {
+                        let _ = android_bridge::poll_saf_export_status();
+                        s.saf_export_pending = false;
+                        s.make_toast(
+                            if is_de {
+                                "Dokument-Export auf diesem Gerät nicht verfügbar"
+                            } else {
+                                "Document export unavailable on this platform"
+                            },
+                            true,
+                            "",
+                        )
+                    }
+                };
+                apply_toast(&ui, &toast_timer, &state, toast);
+            }
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        let toast_timer = toast_timer.clone();
+        ui.on_import_vault_backup(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let is_de = { state.borrow().is_de() };
+            let started = android_bridge::start_import_document();
+            let toast = {
+                let mut s = state.borrow_mut();
+                if started {
+                    s.saf_import_pending = true;
+                    s.make_toast(
+                        if is_de {
+                            "Backup-Datei auswählen..."
+                        } else {
+                            "Choose backup file..."
+                        },
+                        false,
+                        "",
+                    )
+                } else {
+                    let _ = android_bridge::poll_saf_import_status();
+                    s.saf_import_pending = false;
+                    s.make_toast(
+                        if is_de {
+                            "Dokument-Import auf diesem Gerät nicht verfügbar"
+                        } else {
+                            "Document import unavailable on this platform"
+                        },
+                        true,
+                        "",
+                    )
+                }
+            };
+            apply_toast(&ui, &toast_timer, &state, toast);
+        });
+    }
+
+    {
+        ui.on_open_notification_settings(move || {
+            if !android_bridge::has_notification_permission() {
+                let _ = android_bridge::request_notification_permission();
+            } else {
+                android_bridge::open_notification_settings();
+            }
+        });
+    }
+
+    {
+        ui.on_open_exact_alarm_settings(move || {
+            android_bridge::open_exact_alarm_settings();
+        });
+    }
+
+    {
+        ui.on_open_fullscreen_settings(move || {
+            android_bridge::open_fullscreen_intent_settings();
+        });
+    }
+
+    let _ = ui.run();
+}
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub fn android_main(app: slint::android::AndroidApp) {
+    android_logger::init_once(
+        android_logger::Config::default()
+            .with_max_level(log::LevelFilter::Info)
+            .with_tag("VaultNotes"),
+    );
+    log::info!("Starting VaultNotes (Rust + Slint)");
+
+    android_bridge::init(&app);
+
+    let db_path = app.internal_data_path().map(|dir| {
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            log::error!("Failed to create internal data directory {:?}: {}", dir, e);
+        }
+        dir.join("vaultnotes.db")
+    });
+
+    if let Err(e) = slint::android::init(app) {
+        log::error!("Failed to initialize Slint Android backend: {:?}", e);
+        return;
+    }
+
+    init_and_run_ui(db_path);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use slint::Model;
+
+    #[test]
+    fn test_localization_helpers() {
+        assert_eq!(localize_vault_name("My Vault", true), "Mein Notizbuch");
+        assert_eq!(localize_vault_name("Mein Notizbuch", false), "My Vault");
+        assert_eq!(localize_vault_name("Custom", true), "Custom");
+
+        assert_eq!(localize_category_name("General", true), "Allgemein");
+        assert_eq!(localize_category_name("Work", false), "Work");
+        assert_eq!(localize_due_label("Tomorrow", true), "Morgen");
+        assert_eq!(localize_updated_at("Just now", true), "Gerade eben");
+    }
+
+    #[test]
+    fn test_draft_note_avoids_phantom_write_and_syncs_fallback_title() {
+        let db = VaultDb::open_in_memory().unwrap();
+        let initial_count = db.list_notes().unwrap().len();
+        let mut s = AppState::new(Some(db));
+        s.reload_all().unwrap();
+
+        // Untouched empty draft is discarded without DB write
+        assert_eq!(
+            s.save_editor_fields("", "   \n ", 1, false, false).unwrap(),
+            None
+        );
+        assert_eq!(s.notes.len(), initial_count);
+
+        // Editing content with empty title saves fallback title and returns it for UI sync
+        let res = s
+            .save_editor_fields("  ", "Body with #rust and [[Daily Planning]]", 1, false, false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(res.1, Some("Untitled Note".to_string()));
+        assert_eq!(s.notes.len(), initial_count + 1);
+        assert_eq!(s.editing_note_id, Some(res.0));
+    }
+
+    #[test]
+    fn test_calendar_snapshot_rollback_and_clear_semantics() {
+        let db = VaultDb::open_in_memory().unwrap();
+        let mut s = AppState::new(Some(db));
+        s.reload_all().unwrap();
+
+        // Pre-existing QuickAdd schedule
+        s.quick_schedule = Some(QuickSchedule {
+            year: 2026,
+            month: 11,
+            day: 25,
+            hour: 9,
+            minute: 30,
+            lead_min: 10,
+        });
+        s.cal_view_year = 2026;
+        s.cal_view_month = 11;
+        s.cal_sel_year = 2026;
+        s.cal_sel_month = 11;
+        s.cal_sel_day = 25;
+        s.cal_hour = 9;
+        s.cal_minute = 30;
+        s.cal_lead_min = 10;
+
+        // Open picker -> take snapshot -> user clears selection -> changes mind -> cancel restores!
+        let lead = s.cal_lead_min;
+        s.take_cal_snapshot(CalendarTarget::QuickAdd, "", lead, false);
+        s.cal_sel_year = 0;
+        s.cal_sel_month = 0;
+        s.cal_sel_day = 0;
+        s.cal_lead_min = -1;
+        s.cal_selection_cleared = true;
+
+        let grid_cleared = s.build_calendar_snapshot((2026, 11, 21, 10, 0));
+        assert!(grid_cleared.days.iter().all(|c| !c.is_selected));
+        assert!(grid_cleared.new_task_has_schedule);
+
+        let restored = s.restore_cal_snapshot().unwrap();
+        assert_eq!(restored.target, CalendarTarget::QuickAdd);
+        assert!(s.quick_schedule.is_some());
+        assert_eq!(s.cal_sel_day, 25);
+        assert_eq!(s.cal_hour, 9);
+        assert_eq!(s.cal_minute, 30);
+        assert_eq!(s.cal_lead_min, 10);
+        assert!(!s.cal_selection_cleared);
+    }
+
+    #[test]
+    fn test_task_edit_recurrence_overdue_and_filter_counts() {
+        let db = VaultDb::open_in_memory().unwrap();
+        let tid = db
+            .add_task_full(
+                "Daily Standup",
+                Priority::High,
+                "2020-01-01",
+                2,
+                "2020-01-01",
+                "09:00",
+                5,
+                TaskRecurrence::Daily,
+                true,
+            )
+            .unwrap();
+
+        let mut s = AppState::new(Some(db));
+        s.reload_all().unwrap();
+        s.selected_task_category = 2;
+        s.task_search = "Standup".into();
+
+        let snap = s.build_ui_snapshot(1);
+        assert_eq!(snap.selected_task_category_name, "Work");
+        assert_eq!(snap.filtered_open_tasks_count, 1);
+        assert_eq!(snap.high_tasks_count, 1);
+        assert_eq!(snap.tasks.len(), 1);
+        assert!(snap.tasks[0].is_overdue);
+        assert_eq!(snap.tasks[0].recurrence_label, "Daily");
+
+        let te = s.build_task_edit_snapshot(tid).unwrap();
+        assert_eq!(te.id, tid as i32);
+        assert_eq!(te.recurrence, TaskRecurrence::Daily as i32);
+        assert!(te.is_alarm);
+        assert_eq!(te.lead_min, 5);
+
+        let (done, next_id) = s
+            .db
+            .as_ref()
+            .unwrap()
+            .complete_task_and_recur_from_date(tid, "2026-11-21")
+            .unwrap();
+        assert!(done);
+        assert!(next_id.is_some());
+    }
+
+    #[test]
+    fn test_blocks_to_preview_data_and_backlink_stack() {
+        let md = "# Title [[Alpha|A]]\n- [ ] Check me\n- [x] Done";
+        let blocks = blocks_to_preview_data(&parse_markdown_blocks(md));
+        assert_eq!(blocks.len(), 3);
+        assert_eq!(blocks[0].kind, 1);
+        assert_eq!(blocks[0].text.as_str(), "Title A");
+        assert_eq!(blocks[0].links.row_count(), 1);
+        assert_eq!(blocks[1].kind, 4);
+        assert!(!blocks[1].checked);
+        assert_eq!(blocks[1].line_idx, 1);
+        assert!(blocks[2].checked);
+        assert_eq!(blocks[2].line_idx, 2);
+    }
+
+    #[test]
+    fn test_ui_prefs_fts_backlinks_soft_delete_and_vault_lock() {
+        let db = VaultDb::open_in_memory().unwrap();
+        let mut s = AppState::new(Some(db));
+        s.reload_all().unwrap();
+
+        // Persistent UI prefs roundtrip
+        s.persist_setting_kv(KV_ACTIVE_TAB, "1");
+        s.persist_setting_kv(KV_COMPACT_NOTES, "1");
+        s.persist_setting_kv(KV_NOTE_SORT_ALPHA, "1");
+        s.persist_setting_kv(KV_TASK_FILTER, "2");
+        s.persist_setting_kv(KV_TASK_CATEGORY_ID, "2");
+
+        let mut s2 = AppState::new(s.db.take());
+        s2.load_startup_state().unwrap();
+        assert_eq!(s2.active_tab, 1);
+        assert!(s2.compact_notes);
+        assert!(s2.note_sort_alpha);
+        assert_eq!(s2.task_filter, TaskFilter::Done);
+        assert_eq!(s2.selected_task_category, 2);
+
+        // Search via FTS5 + Trash count + Soft delete
+        let first_note_id = s2.notes[0].id;
+        s2.note_search = s2.notes[0].title.clone();
+        let snap = s2.build_ui_snapshot(1);
+        assert!(snap.visible_notes_count >= 1);
+        assert_eq!(snap.selected_task_category_name, "Work");
+
+        s2.db.as_ref().unwrap().soft_delete_note(first_note_id).unwrap();
+        s2.reload_all().unwrap();
+        assert_eq!(s2.deleted_notes_count, 1);
+        let trash = s2.build_trash_snapshot().unwrap();
+        assert_eq!(trash.count, 1);
+        assert!(trash.items[0].is_note);
+
+        // Vault lock hides decrypted state on startup until unlocked
+        s2.db.as_mut().unwrap().enable_vault_lock("secret123").unwrap();
+        s2.db.as_mut().unwrap().lock_vault();
+        let mut locked_state = AppState::new(s2.db.take());
+        locked_state.load_startup_state().unwrap();
+        assert!(locked_state.vault_locked);
+        assert!(locked_state.vault_lock_enabled);
+        assert!(locked_state.notes.is_empty());
+        assert!(locked_state.tasks.is_empty());
+
+        locked_state.db.as_mut().unwrap().unlock_vault("secret123").unwrap();
+        locked_state.reload_all().unwrap();
+        assert!(!locked_state.vault_locked);
+        assert!(!locked_state.notes.is_empty());
+    }
+}
