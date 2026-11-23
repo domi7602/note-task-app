@@ -52,18 +52,6 @@ fn color_from_hex(hex: &str) -> Color {
     Color::from_rgb_u8(r, g, b)
 }
 
-fn localize_updated_at(val: &str, is_de: bool) -> String {
-    if !is_de {
-        return val.to_string();
-    }
-    match val {
-        "Just now" => "Gerade eben".to_string(),
-        "Today" => "Heute".to_string(),
-        "Edited" => "Bearbeitet".to_string(),
-        other => other.to_string(),
-    }
-}
-
 fn localize_due_label(val: &str, is_de: bool) -> String {
     if !is_de {
         return val.to_string();
@@ -843,6 +831,7 @@ impl AppState {
 
         let mut pinned_notes = Vec::new();
         let mut other_notes = Vec::new();
+        let now_ts = now_unix_secs();
         for n in &visible_notes {
             let (cat_name, cat_color) = self.category_meta(n.category_id);
             let links_count = extract_wikilinks(&n.content).len() as i32;
@@ -868,7 +857,7 @@ impl AppState {
                 category_color: cat_color,
                 pinned: n.pinned,
                 links_count,
-                updated_at: localize_updated_at(&n.updated_at, is_de),
+                updated_at: calendar::format_relative_ts(n.updated_ts, now_ts, is_de),
                 tags,
             };
             if n.pinned {
@@ -4992,7 +4981,6 @@ mod tests {
         assert_eq!(localize_category_name("General", true), "Allgemein");
         assert_eq!(localize_category_name("Work", false), "Work");
         assert_eq!(localize_due_label("Tomorrow", true), "Morgen");
-        assert_eq!(localize_updated_at("Just now", true), "Gerade eben");
     }
 
     #[test]
