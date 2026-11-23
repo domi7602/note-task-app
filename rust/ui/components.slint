@@ -57,7 +57,8 @@ export component TagChip inherits Rectangle {
 
             Text {
                 text: label;
-                color: !root.enabled ? Theme.text-muted : (active ? Theme.accent-text : Theme.text-secondary);
+                // Selection is shown by surface + border; keep labels neutral so semantic dots stay readable.
+                color: !root.enabled ? Theme.text-muted : (active ? Theme.text-primary : Theme.text-secondary);
                 font-size: Theme.fs-small;
                 font-weight: active ? 700 : 500;
                 vertical-alignment: center;
@@ -370,8 +371,8 @@ export component SwatchCircle inherits Rectangle {
         y: (parent.height - self.height) / 2;
         border-radius: 17px;
         background: swatch-color;
-        border-width: selected ? 2.5px : (ta.pressed ? 2px : 0px);
-        border-color: Theme.text-primary;
+        border-width: selected ? 2px : (ta.pressed ? 2px : 0px);
+        border-color: selected ? (Theme.dark-mode ? Theme.text-primary : Theme.text-secondary) : Theme.text-primary;
         opacity: root.enabled ? (ta.pressed ? 0.85 : 1.0) : 0.45;
 
         if selected: Text {

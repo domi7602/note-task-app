@@ -1611,9 +1611,9 @@ export component MainWindow inherits Window {
                     y: parent.height - self.height - 18px;
                     border-radius: 20px;
                     background: fab-ta.pressed ? Theme.accent.darker(0.15) : Theme.accent;
-                    drop-shadow-blur: 16px;
-                    drop-shadow-color: #00000066;
-                    drop-shadow-offset-y: 5px;
+                    drop-shadow-blur: Theme.dark-mode ? 16px : 8px;
+                    drop-shadow-color: Theme.dark-mode ? #00000066 : #0000001A;
+                    drop-shadow-offset-y: Theme.dark-mode ? 5px : 2px;
 
                     accessible-role: button;
                     accessible-label: is-de ? "Neue Notiz erstellen" : "Create new note";
@@ -1665,9 +1665,11 @@ export component MainWindow inherits Window {
                                 overflow: elide;
                             }
                             Text {
-                                text: display-open-tasks-count + (is-de ? " offen · " : " open · ")
-                                    + (high-tasks-count > 0 ? (high-tasks-count + (is-de ? " hoch · " : " high · ")) : "")
-                                    + completion-percent + (is-de ? "% erledigt" : "% done");
+                                text: (display-open-tasks-count + done-tasks-count == 0)
+                                    ? (is-de ? "Noch keine Aufgaben" : "No tasks yet")
+                                    : display-open-tasks-count + (is-de ? " offen · " : " open · ")
+                                        + (high-tasks-count > 0 ? (high-tasks-count + (is-de ? " hoch · " : " high · ")) : "")
+                                        + completion-percent + (is-de ? "% erledigt" : "% done");
                                 color: Theme.text-muted;
                                 font-size: Theme.fs-small;
                                 overflow: elide;
@@ -1681,8 +1683,8 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    // Slim Progress Bar
-                    Rectangle {
+                    // Slim Progress Bar — hidden while the list is empty (otherwise it reads as a divider)
+                    if tasks.length > 0: Rectangle {
                         height: 5px;
                         vertical-stretch: 0;
                         border-radius: 3px;
@@ -1746,7 +1748,7 @@ export component MainWindow inherits Window {
                                 alignment: start;
 
                                 TagChip {
-                                    label: "◷ " + new-task-schedule-label;
+                                    label: new-task-schedule-label;
                                     show-dot: false;
                                     active: true;
                                     a11y-label: is-de ? "Termin ändern" : "Change schedule";
@@ -1760,38 +1762,48 @@ export component MainWindow inherits Window {
                                 }
                             }
 
-                            // Priority, quick due dates, schedule & category — one visible row
+                            // Priority — three equal segments, always fully visible
+                            HorizontalLayout {
+                                spacing: 6px;
+                                vertical-stretch: 0;
+
+                                TagChip {
+                                    horizontal-stretch: 1;
+                                    label: is-de ? "Niedrig" : "Low";
+                                    dot-color: Theme.success;
+                                    active: new-task-priority == 0;
+                                    a11y-label: is-de ? "Priorität niedrig" : "Low priority";
+                                    clicked => { root.new-task-priority = 0; }
+                                }
+                                TagChip {
+                                    horizontal-stretch: 1;
+                                    label: is-de ? "Mittel" : "Med";
+                                    dot-color: Theme.warning;
+                                    active: new-task-priority == 1;
+                                    a11y-label: is-de ? "Priorität mittel" : "Medium priority";
+                                    clicked => { root.new-task-priority = 1; }
+                                }
+                                TagChip {
+                                    horizontal-stretch: 1;
+                                    label: is-de ? "Hoch" : "High";
+                                    dot-color: Theme.danger;
+                                    active: new-task-priority == 2;
+                                    a11y-label: is-de ? "Priorität hoch" : "High priority";
+                                    clicked => { root.new-task-priority = 2; }
+                                }
+                            }
+
+                            // When & where — dates, schedule and category
                             Flickable {
                                 height: Theme.touch-min;
+                                vertical-stretch: 0;
                                 interactive: true;
                                 viewport-height: self.height;
-                                viewport-width: max(self.width, task-quick-row.preferred-width);
+                                viewport-width: max(self.width, task-when-row.preferred-width);
 
-                                task-quick-row := HorizontalLayout {
+                                task-when-row := HorizontalLayout {
                                     height: parent.height;
                                     spacing: 6px;
-
-                                    TagChip {
-                                        label: is-de ? "Niedrig" : "Low";
-                                        dot-color: Theme.success;
-                                        active: new-task-priority == 0;
-                                        a11y-label: is-de ? "Priorität niedrig" : "Low priority";
-                                        clicked => { root.new-task-priority = 0; }
-                                    }
-                                    TagChip {
-                                        label: is-de ? "Mittel" : "Med";
-                                        dot-color: Theme.warning;
-                                        active: new-task-priority == 1;
-                                        a11y-label: is-de ? "Priorität mittel" : "Medium priority";
-                                        clicked => { root.new-task-priority = 1; }
-                                    }
-                                    TagChip {
-                                        label: is-de ? "Hoch" : "High";
-                                        dot-color: Theme.danger;
-                                        active: new-task-priority == 2;
-                                        a11y-label: is-de ? "Priorität hoch" : "High priority";
-                                        clicked => { root.new-task-priority = 2; }
-                                    }
 
                                     if !new-task-has-schedule: TagChip {
                                         label: is-de ? "Heute" : "Today";
@@ -1807,7 +1819,7 @@ export component MainWindow inherits Window {
                                     }
 
                                     TagChip {
-                                        label: new-task-has-schedule ? (is-de ? "◷ Termin ✓" : "◷ Date ✓") : (is-de ? "◷ Termin" : "◷ Date");
+                                        label: new-task-has-schedule ? (is-de ? "Termin ✓" : "Date ✓") : (is-de ? "Termin" : "Date");
                                         show-dot: false;
                                         active: new-task-has-schedule;
                                         a11y-label: is-de ? "Termin und Erinnerung wählen" : "Schedule date and reminder";
@@ -1850,17 +1862,34 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    // Task Search Bar
-                    StyledInput {
-                        height: Theme.touch-min;
+                    // Task Search Bar + separate category filter (keeps the status row unclipped)
+                    HorizontalLayout {
+                        spacing: 6px;
                         vertical-stretch: 0;
-                        text <=> root.task-search-query;
-                        placeholder: is-de ? "Aufgaben durchsuchen..." : "Search tasks...";
-                        a11y-label: is-de ? "Aufgaben durchsuchen" : "Search tasks";
-                        clear-a11y-label: is-de ? "Suche leeren" : "Clear search";
-                        leading-icon: "⌕";
-                        edited(q) => { root.task-search-changed(q); }
-                        cleared => { root.task-search-changed(""); }
+
+                        StyledInput {
+                            horizontal-stretch: 1;
+                            height: Theme.touch-min;
+                            text <=> root.task-search-query;
+                            placeholder: is-de ? "Suchen..." : "Search...";
+                            a11y-label: is-de ? "Aufgaben durchsuchen" : "Search tasks";
+                            clear-a11y-label: is-de ? "Suche leeren" : "Clear search";
+                            leading-icon: "⌕";
+                            edited(q) => { root.task-search-changed(q); }
+                            cleared => { root.task-search-changed(""); }
+                        }
+
+                        TagChip {
+                            label: (selected-task-category == 0
+                                ? (is-de ? "Kategorie" : "Category")
+                                : (selected-task-category-name != "" ? selected-task-category-name : (is-de ? "Gefiltert" : "Filtered")))
+                                + (task-cat-filter-open ? " ▴" : " ▾");
+                            show-dot: selected-task-category != 0;
+                            dot-color: selected-task-category-color;
+                            active: task-cat-filter-open || selected-task-category != 0;
+                            a11y-label: is-de ? "Kategoriefilter" : "Category filter";
+                            clicked => { root.task-cat-filter-open = !root.task-cat-filter-open; }
+                        }
                     }
 
                     // Status filter row + Category filter toggle
@@ -1898,16 +1927,6 @@ export component MainWindow inherits Window {
                                 show-dot: false;
                                 active: task-filter == 3;
                                 clicked => { root.set-task-filter(3); }
-                            }
-                            TagChip {
-                                label: (selected-task-category == 0
-                                    ? (is-de ? "Kategorie" : "Category")
-                                    : (selected-task-category-name != "" ? selected-task-category-name : (is-de ? "Gefiltert" : "Filtered")))
-                                    + (task-cat-filter-open ? " ▴" : " ▾");
-                                show-dot: selected-task-category != 0;
-                                dot-color: selected-task-category-color;
-                                active: task-cat-filter-open || selected-task-category != 0;
-                                clicked => { root.task-cat-filter-open = !root.task-cat-filter-open; }
                             }
                         }
                     }
@@ -2848,7 +2867,12 @@ export component MainWindow inherits Window {
                     icon-text: "◈";
                     label: is-de ? "Notizen" : "Vault";
                     active: active-tab == 0;
-                    clicked => { root-focus.focus(); root.active-tab = 0; }
+                    clicked => {
+                        root-focus.focus();
+                        root.task-cat-filter-open = false;
+                        root.task-options-open = false;
+                        root.active-tab = 0;
+                    }
                 }
 
                 NavTabButton {
@@ -2860,7 +2884,12 @@ export component MainWindow inherits Window {
                     label: is-de ? "Aufgaben" : "Tasks";
                     badge-count: open-tasks-count;
                     active: active-tab == 1;
-                    clicked => { root-focus.focus(); root.active-tab = 1; }
+                    clicked => {
+                        root-focus.focus();
+                        root.task-cat-filter-open = false;
+                        root.task-options-open = false;
+                        root.active-tab = 1;
+                    }
                 }
 
                 NavTabButton {
@@ -2871,7 +2900,12 @@ export component MainWindow inherits Window {
                     icon-text: "✦";
                     label: is-de ? "Einstellungen" : "Settings";
                     active: active-tab == 2;
-                    clicked => { root-focus.focus(); root.active-tab = 2; }
+                    clicked => {
+                        root-focus.focus();
+                        root.task-cat-filter-open = false;
+                        root.task-options-open = false;
+                        root.active-tab = 2;
+                    }
                 }
             }
 
@@ -3037,8 +3071,8 @@ export component MainWindow inherits Window {
                                 ActionPill {
                                     horizontal-stretch: 1;
                                     label: task-edit-due-label != ""
-                                        ? ("◷ " + task-edit-due-label)
-                                        : (is-de ? "◷ Datum & Uhrzeit wählen" : "◷ Pick date & time");
+                                        ? task-edit-due-label
+                                        : (is-de ? "Datum & Uhrzeit wählen" : "Pick date & time");
                                     clicked => { root.open-task-edit-calendar(); }
                                 }
                                 if task-edit-due-label != "": IconActionButton {

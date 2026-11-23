@@ -853,6 +853,9 @@ impl AppState {
                 } else {
                     "Empty note — tap to start writing...".to_string()
                 }
+            } else if raw_snippet.trim().eq_ignore_ascii_case(n.title.trim()) {
+                // Avoid rendering the title twice on the card.
+                String::new()
             } else {
                 raw_snippet
             };
