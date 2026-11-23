@@ -210,6 +210,7 @@ export component IconActionButton inherits Rectangle {
 export component NavTabButton inherits Rectangle {
     in property <string> label;
     in property <string> icon-text;
+    in property <int> icon-kind: -1; // 0 = notes, 1 = tasks, 2 = settings; <0 uses icon-text
     in property <bool> active: false;
     in property <int> badge-count: 0;
     in property <string> a11y-label: label;
@@ -244,38 +245,63 @@ export component NavTabButton inherits Rectangle {
 
                 animate background { duration: 100ms; }
 
-                Text {
-                    text: icon-text;
-                    color: active ? Theme.accent-text : Theme.text-muted;
-                    font-size: Theme.fs-icon;
-                    font-weight: 700;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                    accessible-role: none;
+                Rectangle {
+                    x: (parent.width - 24px) / 2;
+                    y: (parent.height - 24px) / 2;
+                    width: 24px;
+                    height: 24px;
+                    background: transparent;
+
+                    if icon-kind == 0: Path {
+                        commands: "M 6 3 L 14 3 L 18 7 L 18 21 L 6 21 Z M 14 3 L 14 7 L 18 7";
+                        stroke: active ? Theme.accent-text : Theme.text-muted;
+                        stroke-width: 1.8px;
+                        fill: transparent;
+                    }
+
+                    if icon-kind == 1: Path {
+                        commands: "M 5 4 L 19 4 L 19 20 L 5 20 Z M 8 12 L 11 15 L 16 9";
+                        stroke: active ? Theme.accent-text : Theme.text-muted;
+                        stroke-width: 1.8px;
+                        fill: transparent;
+                    }
+
+                    if icon-kind == 2: Path {
+                        commands: "M 4 8 L 20 8 M 4 16 L 20 16 M 6.5 8 A 2.5 2.5 0 1 0 11.5 8 A 2.5 2.5 0 1 0 6.5 8 M 12.5 16 A 2.5 2.5 0 1 0 17.5 16 A 2.5 2.5 0 1 0 12.5 16";
+                        stroke: active ? Theme.accent-text : Theme.text-muted;
+                        stroke-width: 1.8px;
+                        fill: transparent;
+                    }
+
+                    if icon-kind < 0: Text {
+                        text: icon-text;
+                        color: active ? Theme.accent-text : Theme.text-muted;
+                        font-size: Theme.fs-icon;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        accessible-role: none;
+                    }
                 }
 
                 if badge-count > 0: Rectangle {
-                    min-width: 20px;
-                    height: max(18px, badge-txt.preferred-height + 4px);
-                    x: parent.width - self.width + 6px;
-                    y: -4px;
+                    width: max(16px, badge-txt.preferred-width + 8px);
+                    height: 16px;
+                    x: parent.width - self.width + 10px;
+                    y: -9px;
                     border-radius: self.height / 2;
                     background: Theme.accent;
 
-                    HorizontalLayout {
-                        padding-left: 5px;
-                        padding-right: 5px;
-                        alignment: center;
-
-                        badge-txt := Text {
-                            text: badge-count > 99 ? "99+" : badge-count;
-                            color: Theme.on-accent;
-                            font-size: Theme.fs-badge;
-                            font-weight: 800;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                            accessible-role: none;
-                        }
+                    badge-txt := Text {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        text: badge-count > 99 ? "99+" : badge-count;
+                        color: Theme.on-accent;
+                        font-size: Theme.fs-badge;
+                        font-weight: 800;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        accessible-role: none;
                     }
                 }
             }
@@ -406,7 +432,7 @@ export component StyledInput inherits Rectangle {
     in property <string> clear-a11y-label: "Clear";
     in property <string> toggle-pw-a11y-label: "Toggle password visibility";
     in property <color> bg-color: Theme.surface-alt;
-    in property <length> corner-radius: 24px;
+    in property <length> corner-radius: 14px;
     in property <length> input-font-size: Theme.fs-body;
     in property <int> input-font-weight: 400;
     in property <bool> flat: false; // borderless, transparent (e.g. editor title)

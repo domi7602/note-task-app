@@ -243,7 +243,7 @@ component TaskRow inherits Rectangle {
     callback edit();
     callback delete();
 
-    border-radius: Theme.radius-card;
+    border-radius: 14px;
     background: ta-body.pressed ? Theme.surface-alt : Theme.surface;
     border-width: 1px;
     border-color: (task.is-overdue && !task.is-done) ? Theme.danger.with-alpha(0.55) : Theme.border.with-alpha(0.6);
@@ -306,7 +306,7 @@ component TaskRow inherits Rectangle {
             Rectangle {
                 horizontal-stretch: 1;
                 min-width: 0px;
-                min-height: Theme.touch-min;
+                min-height: 72px;
                 background: transparent;
 
                 accessible-role: button;
@@ -421,9 +421,10 @@ component TaskRow inherits Rectangle {
                 }
             }
 
-        // 48x48dp Delete button
+        // Subtle overflow menu (delete asks for confirmation)
         IconActionButton {
-            icon-text: "✕";
+            icon-text: "⋮";
+            visual-size: 34px;
             a11y-label: (is-de ? "Aufgabe löschen: " : "Delete task: ") + task.title;
             danger: false;
             y: (parent.height - self.height) / 2;
@@ -925,6 +926,8 @@ export component MainWindow inherits Window {
     in-out property <int> done-tasks-count: 0;
     in-out property <int> completion-percent: 0;
     in-out property <bool> task-options-open: false;
+    in-out property <bool> quick-add-expanded: false;
+    in-out property <bool> task-search-open: false;
     in-out property <bool> task-cat-filter-open: false;
     property <int> display-open-tasks-count: filtered-open-tasks-count >= 0 ? filtered-open-tasks-count : open-tasks-count;
 
@@ -986,6 +989,9 @@ export component MainWindow inherits Window {
 
     // Local UI confirmation & security dialog states
     property <bool> confirm-clear-done-open: false;
+    property <bool> delete-task-confirm-open: false;
+    property <int> delete-task-confirm-id: -1;
+    property <string> delete-task-confirm-title: "";
     property <bool> confirm-delete-cat-open: false;
     property <int> pending-delete-cat-id: -1;
     property <string> pending-delete-cat-name: "";
@@ -1864,19 +1870,39 @@ export component MainWindow inherits Window {
                             }
                         }
 
-                        if done-tasks-count > 0: ActionPill {
-                            label: is-de ? "Erledigte löschen" : "Clear Done";
-                            danger: true;
-                            clicked => { root.confirm-clear-done-open = true; }
+                        HorizontalLayout {
+                            spacing: 4px;
+                            vertical-stretch: 0;
+                            alignment: end;
+
+                            IconActionButton {
+                                icon-text: "⌕";
+                                visual-size: 36px;
+                                active: task-search-open;
+                                a11y-label: is-de ? "Aufgaben durchsuchen" : "Search tasks";
+                                clicked => {
+                                    root.task-search-open = !root.task-search-open;
+                                    if (!root.task-search-open) {
+                                        root.task-search-query = "";
+                                        root.task-search-changed("");
+                                    }
+                                }
+                            }
+
+                            if done-tasks-count > 0: ActionPill {
+                                label: is-de ? "Erledigte löschen" : "Clear Done";
+                                danger: true;
+                                clicked => { root.confirm-clear-done-open = true; }
+                            }
                         }
                     }
 
                     // Slim Progress Bar — hidden while the list is empty (otherwise it reads as a divider)
                     if tasks.length > 0: Rectangle {
-                        height: 5px;
+                        height: 6px;
                         vertical-stretch: 0;
                         border-radius: 3px;
-                        background: Theme.surface-alt;
+                        background: Theme.border;
 
                         Rectangle {
                             x: 0px;
@@ -1910,12 +1936,21 @@ export component MainWindow inherits Window {
                                     placeholder: is-de ? "Neue Aufgabe…" : "New task…";
                                     a11y-label: is-de ? "Neue Aufgabe" : "New task";
                                     show-clear: false;
+                                    edited(q) => { root.quick-add-expanded = true; }
                                     accepted => {
                                         if (root.new-task-title != "") {
                                             root.add-task();
                                             root.task-options-open = false;
+                                            root.quick-add-expanded = false;
                                         }
                                     }
+                                }
+
+                                IconActionButton {
+                                    icon-text: quick-add-expanded ? "▴" : "▾";
+                                    visual-size: 36px;
+                                    a11y-label: is-de ? "Optionen ein-/ausblenden" : "Toggle options";
+                                    clicked => { root.quick-add-expanded = !root.quick-add-expanded; }
                                 }
 
                                 ActionPill {
@@ -1926,9 +1961,13 @@ export component MainWindow inherits Window {
                                     clicked => {
                                         root.add-task();
                                         root.task-options-open = false;
+                                        root.quick-add-expanded = false;
                                     }
                                 }
                             }
+
+                            if quick-add-expanded: VerticalLayout {
+                                spacing: 6px;
 
                             // Single schedule summary chip when active
                             if new-task-has-schedule && new-task-schedule-label != "": HorizontalLayout {
@@ -2047,11 +2086,12 @@ export component MainWindow inherits Window {
                                     }
                                 }
                             }
+                            }
                         }
                     }
 
-                    // Task Search Bar + separate category filter (keeps the status row unclipped)
-                    HorizontalLayout {
+                    // Task Search Bar + separate category filter (expanded via the header lens)
+                    if task-search-open: HorizontalLayout {
                         spacing: 6px;
                         vertical-stretch: 0;
 
@@ -2226,7 +2266,11 @@ export component MainWindow inherits Window {
                                 is-de: root.is-de;
                                 toggle => { root.toggle-task(task.id); }
                                 edit => { root.open-task-edit(task.id); }
-                                delete => { root.delete-task(task.id); }
+                                delete => {
+                                    root.delete-task-confirm-id = task.id;
+                                    root.delete-task-confirm-title = task.title;
+                                    root.delete-task-confirm-open = true;
+                                }
                             }
                         }
                     }
@@ -3053,6 +3097,7 @@ export component MainWindow inherits Window {
                     width: parent.width / 3;
                     height: parent.height - 1px;
                     icon-text: "◈";
+                    icon-kind: 0;
                     label: is-de ? "Notizen" : "Vault";
                     active: active-tab == 0;
                     clicked => {
@@ -3069,6 +3114,7 @@ export component MainWindow inherits Window {
                     width: parent.width / 3;
                     height: parent.height - 1px;
                     icon-text: "✓";
+                    icon-kind: 1;
                     label: is-de ? "Aufgaben" : "Tasks";
                     badge-count: open-tasks-count;
                     active: active-tab == 1;
@@ -3086,6 +3132,7 @@ export component MainWindow inherits Window {
                     width: parent.width / 3;
                     height: parent.height - 1px;
                     icon-text: "✦";
+                    icon-kind: 2;
                     label: is-de ? "Einstellungen" : "Settings";
                     active: active-tab == 2;
                     clicked => {
@@ -4182,6 +4229,25 @@ export component MainWindow inherits Window {
             confirmed => {
                 root.confirm-clear-done-open = false;
                 root.clear-completed-tasks();
+            }
+        }
+
+        if delete-task-confirm-open: ConfirmModal {
+            open: true;
+            inset-top: root.inset-top;
+            inset-bottom: root.inset-bottom;
+            inset-ime: root.inset-ime;
+            title: is-de ? "Aufgabe löschen?" : "Delete task?";
+            message: delete-task-confirm-title + (is-de
+                ? " wird in den Papierkorb verschoben."
+                : " will be moved to Trash.");
+            cancel-label: is-de ? "Abbrechen" : "Cancel";
+            confirm-label: is-de ? "Löschen" : "Delete";
+            danger: true;
+            cancelled => { root.delete-task-confirm-open = false; }
+            confirmed => {
+                root.delete-task-confirm-open = false;
+                root.delete-task(delete-task-confirm-id);
             }
         }
 
