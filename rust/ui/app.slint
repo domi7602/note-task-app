@@ -47,6 +47,13 @@ export struct TaskRowItem {
     recurrence-label: string,
 }
 
+export struct AgendaTaskItem {
+    id: int,
+    title: string,
+    due-label: string,
+    is-overdue: bool,
+}
+
 export struct CalendarDayItem {
     day: int,
     in-month: bool,
@@ -669,6 +676,145 @@ component MarkdownPreviewView inherits Rectangle {
     }
 }
 
+// Compact "today" agenda shown below the notes list.
+component TodayAgendaCard inherits Rectangle {
+    in property <[AgendaTaskItem]> tasks;
+    in property <bool> is-de: false;
+    callback toggle(int);
+
+    border-radius: Theme.radius-card;
+    background: Theme.surface;
+    border-width: 1px;
+    border-color: Theme.border.with-alpha(0.6);
+    clip: true;
+
+    VerticalLayout {
+        padding: 14px;
+        spacing: 2px;
+
+        HorizontalLayout {
+            spacing: 8px;
+            padding-bottom: 4px;
+
+            Text {
+                text: is-de ? "HEUTE" : "TODAY";
+                color: Theme.text-muted;
+                font-size: Theme.fs-badge;
+                font-weight: 700;
+                letter-spacing: 1.4px;
+                vertical-alignment: center;
+            }
+
+            Rectangle {
+                width: 6px;
+                height: 6px;
+                border-radius: 3px;
+                background: Theme.accent;
+                y: (parent.height - self.height) / 2;
+            }
+
+            Rectangle { horizontal-stretch: 1; }
+
+            Text {
+                text: tasks.length == 1
+                    ? (is-de ? "1 offen" : "1 open")
+                    : (tasks.length + (is-de ? " offen" : " open"));
+                color: Theme.text-muted;
+                font-size: Theme.fs-caption;
+                vertical-alignment: center;
+            }
+        }
+
+        if tasks.length == 0: HorizontalLayout {
+            spacing: 10px;
+            padding-top: 6px;
+            padding-bottom: 6px;
+
+            Rectangle {
+                width: 22px;
+                height: 22px;
+                border-radius: 11px;
+                background: Theme.success-soft;
+                y: (parent.height - self.height) / 2;
+
+                Text {
+                    text: "✓";
+                    color: Theme.success;
+                    font-size: Theme.fs-small;
+                    font-weight: 800;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            Text {
+                text: is-de ? "Heute ist nichts fällig" : "Nothing due today";
+                color: Theme.text-muted;
+                font-size: Theme.fs-small;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+        }
+
+        for task in tasks: Rectangle {
+            height: Theme.touch-min;
+            border-radius: Theme.radius-small;
+            background: row-ta.pressed ? Theme.surface-alt : transparent;
+
+            accessible-role: checkbox;
+            accessible-label: task.title;
+            accessible-checkable: true;
+            accessible-checked: false;
+            accessible-action-default => { root.toggle(task.id); }
+
+            HorizontalLayout {
+                spacing: 10px;
+                padding-left: 4px;
+                padding-right: 4px;
+
+                Rectangle {
+                    width: 22px;
+                    height: 22px;
+                    border-radius: 11px;
+                    border-width: 1.5px;
+                    border-color: task.is-overdue ? Theme.danger : Theme.text-muted;
+                    y: (parent.height - self.height) / 2;
+                }
+
+                VerticalLayout {
+                    spacing: 1px;
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+
+                    Text {
+                        text: task.title;
+                        color: Theme.text-primary;
+                        font-size: Theme.fs-small;
+                        font-weight: 600;
+                        overflow: elide;
+                    }
+
+                    Text {
+                        text: task.is-overdue
+                            ? ((is-de ? "Überfällig · " : "Overdue · ") + task.due-label)
+                            : task.due-label;
+                        color: task.is-overdue ? Theme.danger : Theme.text-muted;
+                        font-size: Theme.fs-caption;
+                        overflow: elide;
+                    }
+                }
+            }
+
+            row-ta := TouchArea {
+                width: 100%;
+                height: 100%;
+                clicked => { root.toggle(task.id); }
+            }
+        }
+    }
+}
+
 export component MainWindow inherits Window {
     title: "VaultNotes";
     background: Theme.bg;
@@ -743,6 +889,7 @@ export component MainWindow inherits Window {
 
     // Task planner state
     in-out property <[TaskRowItem]> tasks: [];
+    in-out property <[AgendaTaskItem]> agenda-tasks: [];
     in-out property <int> task-filter: 0; // 0 = Open, 1 = High, 2 = Done, 3 = All
     in-out property <string> task-search-query: "";
     in-out property <int> open-tasks-count: 0;
@@ -1598,6 +1745,12 @@ export component MainWindow inherits Window {
                                 compact: root.compact-notes;
                                 is-de: root.is-de;
                                 clicked => { root.open-note(note.id); }
+                            }
+
+                            if note-search == "" && selected-note-category == 0: TodayAgendaCard {
+                                tasks: root.agenda-tasks;
+                                is-de: root.is-de;
+                                toggle(id) => { root.toggle-task(id); }
                             }
                         }
                     }

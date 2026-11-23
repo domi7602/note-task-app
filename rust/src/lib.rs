@@ -365,6 +365,14 @@ struct TaskRowUiSnapshot {
 }
 
 #[derive(Debug, Clone)]
+struct AgendaTaskUiSnapshot {
+    id: i32,
+    title: String,
+    due_label: String,
+    is_overdue: bool,
+}
+
+#[derive(Debug, Clone)]
 struct UiSnapshot {
     dark_mode: bool,
     accent_index: i32,
@@ -387,6 +395,7 @@ struct UiSnapshot {
     selected_task_category_name: String,
     selected_task_category_color: Color,
     tasks: Vec<TaskRowUiSnapshot>,
+    agenda_tasks: Vec<AgendaTaskUiSnapshot>,
     trash_count: i32,
     vault_lock_enabled: bool,
     vault_locked: bool,
@@ -964,6 +973,45 @@ impl AppState {
             })
             .collect();
 
+        // Today's agenda for the notes tab: open tasks that are due today or overdue.
+        let today_ymd = format!("{ty:04}-{tm:02}-{td:02}");
+        let mut agenda_src = self
+            .tasks
+            .iter()
+            .filter(|t| !t.is_done)
+            .filter_map(|t| {
+                let overdue = calendar::is_overdue(&t.due_date, &t.due_time, ty, tm, td, th, tmin);
+                let due_today = t.due_date == today_ymd
+                    || (t.due_date.is_empty()
+                        && matches!(t.due_label.as_str(), "Today" | "Heute"));
+                (overdue || due_today).then_some((overdue, t))
+            })
+            .collect::<Vec<_>>();
+        agenda_src.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| a.1.due_date.cmp(&b.1.due_date))
+                .then_with(|| a.1.due_time.cmp(&b.1.due_time))
+        });
+        let agenda_tasks: Vec<AgendaTaskUiSnapshot> = agenda_src
+            .into_iter()
+            .map(|(is_overdue, t)| {
+                let due_display = if let (Some((y, m, d)), Some((h, min))) = (
+                    calendar::parse_date_ymd(&t.due_date),
+                    calendar::parse_time_hm(&t.due_time),
+                ) {
+                    calendar::format_due_short(y, m, d, h, min, today, is_de)
+                } else {
+                    localize_due_label(&t.due_label, is_de)
+                };
+                AgendaTaskUiSnapshot {
+                    id: t.id as i32,
+                    title: t.title.clone(),
+                    due_label: due_display,
+                    is_overdue,
+                }
+            })
+            .collect();
+
         let trash_count = (self.deleted_notes_count + self.deleted_tasks_count) as i32;
         let calendar = self.build_calendar_snapshot(now);
 
@@ -989,6 +1037,7 @@ impl AppState {
             selected_task_category_name,
             selected_task_category_color,
             tasks,
+            agenda_tasks,
             trash_count,
             vault_lock_enabled: self.vault_lock_enabled,
             vault_locked: self.vault_locked,
@@ -1437,6 +1486,18 @@ fn apply_ui_snapshot(ui: &MainWindow, snap: UiSnapshot) {
         })
         .collect();
     ui.set_tasks(ModelRc::new(VecModel::from(task_rows)));
+
+    let agenda_rows: Vec<AgendaTaskItem> = snap
+        .agenda_tasks
+        .into_iter()
+        .map(|t| AgendaTaskItem {
+            id: t.id,
+            title: SharedString::from(t.title),
+            due_label: SharedString::from(t.due_label),
+            is_overdue: t.is_overdue,
+        })
+        .collect();
+    ui.set_agenda_tasks(ModelRc::new(VecModel::from(agenda_rows)));
 
     ui.set_trash_count(snap.trash_count);
     ui.set_vault_lock_enabled(snap.vault_lock_enabled);
