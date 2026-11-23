@@ -38,6 +38,7 @@ const KV_COMPACT_NOTES: &str = "ui.compact_notes";
 const KV_NOTE_SORT_ALPHA: &str = "ui.note_sort_alpha";
 const KV_TASK_FILTER: &str = "ui.task_filter";
 const KV_TASK_CATEGORY_ID: &str = "ui.task_category_id";
+const KV_LANGUAGE_EXPLICIT: &str = "ui.language_explicit";
 
 fn now_unix_secs() -> i64 {
     SystemTime::now()
@@ -600,6 +601,21 @@ impl AppState {
         if let Ok(settings) = db.load_settings() {
             self.settings = settings;
         }
+
+        // Follow the system language until the user picks one explicitly in Settings.
+        let explicit_lang = db.get_setting(KV_LANGUAGE_EXPLICIT).ok().flatten();
+        if explicit_lang.as_deref() != Some("1") {
+            if let Some(sys_lang) = android_bridge::get_system_language() {
+                let wanted = if sys_lang.eq_ignore_ascii_case("de") { 1 } else { 0 };
+                if self.settings.language_index != wanted {
+                    self.settings.language_index = wanted;
+                    if let Err(e) = db.save_settings(&self.settings) {
+                        log::warn!("Failed to persist auto-detected language: {e}");
+                    }
+                }
+            }
+        }
+
         let is_de = self.is_de();
 
         let lock_enabled = db
@@ -1364,6 +1380,18 @@ fn apply_ui_snapshot(ui: &MainWindow, snap: UiSnapshot) {
             note_count: c.note_count,
         })
         .collect();
+
+    // Keep the quick-add category chip label in sync (also heals deleted categories).
+    let mut new_task_cat_id = ui.get_new_task_category_id().max(1);
+    if !cat_items.iter().any(|c| c.id == new_task_cat_id) {
+        new_task_cat_id = 1;
+        ui.set_new_task_category_id(1);
+    }
+    if let Some(c) = cat_items.iter().find(|c| c.id == new_task_cat_id) {
+        ui.set_new_task_category_name(c.name.clone());
+        ui.set_new_task_category_color(c.color);
+    }
+
     ui.set_categories(ModelRc::new(VecModel::from(cat_items)));
 
     ui.set_note_sort_alpha(snap.note_sort_alpha);
@@ -1468,6 +1496,7 @@ fn apply_open_editor(ui: &MainWindow, snap: OpenEditorSnapshot) {
     ui.set_editor_preview_mode(false);
     ui.set_editor_preview_blocks(ModelRc::new(VecModel::from(Vec::<MarkdownBlockData>::new())));
     ui.set_can_navigate_back(snap.can_navigate_back);
+    ui.set_editor_save_state(0);
     apply_editor_links(ui, snap.links, true);
     ui.set_editor_open(true);
 }
@@ -1590,6 +1619,7 @@ fn flush_editor_before_switch(
     if let Some(snap) = ui_snap {
         apply_ui_snapshot(ui, snap);
     }
+    ui.set_editor_save_state(if res.is_err() { 2 } else { 0 });
     res
 }
 
@@ -1603,6 +1633,7 @@ fn schedule_debounced_autosave(
     let ui_weak = ui.as_weak();
     let state_ref = state.clone();
     let toast_timer_ref = toast_timer.clone();
+    ui.set_editor_save_state(1); // "Saving…" indicator while the debounce runs
     autosave_timer.start(TimerMode::SingleShot, Duration::from_millis(1200), move || {
         let Some(ui) = ui_weak.upgrade() else {
             return;
@@ -1619,6 +1650,7 @@ fn schedule_debounced_autosave(
         let (saved_id, synced_title, ui_snap, links_snap, err_toast) = {
             let mut s = state_ref.borrow_mut();
             if s.vault_locked || !s.editor_dirty || s.editor_edit_seq != expected_seq {
+                ui.set_editor_save_state(0);
                 return;
             }
             match s.save_editor_fields(&title_raw, &content, category_id, pinned, false) {
@@ -1650,6 +1682,7 @@ fn schedule_debounced_autosave(
             let blocks = blocks_to_preview_data(&parse_markdown_blocks(&content));
             ui.set_editor_preview_blocks(ModelRc::new(VecModel::from(blocks)));
         }
+        ui.set_editor_save_state(if err_toast.is_some() { 2 } else { 0 });
         if let Some(toast) = err_toast {
             apply_toast(&ui, &toast_timer_ref, &state_ref, toast);
         }
@@ -2256,6 +2289,7 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
             ui.set_editor_outgoing_links(ModelRc::new(VecModel::from(Vec::<LinkedNoteItem>::new())));
             ui.set_editor_backlinks(ModelRc::new(VecModel::from(Vec::<LinkedNoteItem>::new())));
             ui.set_can_navigate_back(false);
+            ui.set_editor_save_state(0);
             ui.set_editor_open(true);
         });
     }
@@ -2491,6 +2525,7 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
                 let blocks = blocks_to_preview_data(&parse_markdown_blocks(&content));
                 ui.set_editor_preview_blocks(ModelRc::new(VecModel::from(blocks)));
             }
+            ui.set_editor_save_state(if toast.is_error { 2 } else { 0 });
             if !toast.text.is_empty() {
                 apply_toast(&ui, &toast_timer, &state, toast);
             }
@@ -2559,6 +2594,7 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
             if let Some(snap) = ui_snap {
                 apply_ui_snapshot(&ui, snap);
             }
+            ui.set_editor_save_state(if err_toast.is_some() { 2 } else { 0 });
             if should_close {
                 ui.set_editor_preview_mode(false);
                 ui.set_editor_preview_blocks(ModelRc::new(VecModel::from(Vec::<MarkdownBlockData>::new())));
@@ -2814,6 +2850,7 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
             if let Some(links) = links_snap {
                 apply_editor_links(&ui, links, true);
             }
+            ui.set_editor_save_state(if err_toast.is_some() { 2 } else { 0 });
             if let Some(toast) = err_toast {
                 apply_toast(&ui, &toast_timer, &state, toast);
             }
@@ -3999,6 +4036,8 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
                     s.settings.language_index = prev_lang;
                     (Some(s.build_ui_snapshot(ed_cat)), None, Some(et))
                 } else {
+                    // Explicit choice stops the system-locale auto-follow.
+                    s.persist_setting_kv(KV_LANGUAGE_EXPLICIT, "1");
                     let next_draft = if cur_draft == prev_displayed {
                         Some(localize_vault_name(&s.settings.vault_name, is_de))
                     } else {

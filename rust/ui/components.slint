@@ -36,8 +36,8 @@ export component TagChip inherits Rectangle {
         background: !root.enabled ? Theme.surface-alt
             : ta.pressed ? (active ? Theme.accent-soft.darker(0.12) : Theme.border)
             : (active ? Theme.accent-soft : Theme.surface-alt);
-        border-width: active ? 1.5px : 0px;
-        border-color: active ? Theme.accent : transparent;
+        border-width: active ? 1px : 0px;
+        border-color: active ? Theme.accent.with-alpha(0.45) : transparent;
 
         animate background { duration: 100ms; }
 
@@ -153,7 +153,7 @@ export component IconActionButton inherits Rectangle {
     in property <bool> danger: false;
     in property <bool> active: false;
     in property <bool> enabled: true;
-    in property <length> visual-size: 38px;
+    in property <length> visual-size: 40px;
     in property <color> surface-bg: transparent;
     callback clicked();
 
@@ -175,7 +175,7 @@ export component IconActionButton inherits Rectangle {
         height: visual-size;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        border-radius: self.width / 2;
+        border-radius: 12px;
         opacity: root.enabled ? 1.0 : 0.4;
         background: !root.enabled ? surface-bg
             : ta.pressed ? (danger ? Theme.danger-soft : primary ? Theme.accent.darker(0.15) : Theme.border)
@@ -236,9 +236,9 @@ export component NavTabButton inherits Rectangle {
             alignment: center;
 
             Rectangle {
-                width: 56px;
-                height: 30px;
-                border-radius: 15px;
+                width: 60px;
+                height: 32px;
+                border-radius: 16px;
                 background: active ? Theme.accent-soft : (ta.pressed ? Theme.surface-alt : transparent);
 
                 animate background { duration: 100ms; }
@@ -408,6 +408,7 @@ export component StyledInput inherits Rectangle {
     in property <length> corner-radius: 24px;
     in property <length> input-font-size: Theme.fs-body;
     in property <int> input-font-weight: 400;
+    in property <bool> flat: false; // borderless, transparent (e.g. editor title)
     out property <bool> has-focus <=> ti.has-focus;
     property <bool> show-pw: false;
 
@@ -421,16 +422,16 @@ export component StyledInput inherits Rectangle {
     }
 
     min-height: Theme.touch-min;
-    border-radius: corner-radius;
-    background: bg-color;
+    border-radius: flat ? 0px : corner-radius;
+    background: flat ? transparent : bg-color;
     clip: true;
-    border-width: ti.has-focus ? 1.5px : 1px;
+    border-width: flat ? 0px : (ti.has-focus ? 1.5px : 1px);
     border-color: ti.has-focus ? Theme.accent : Theme.border;
     opacity: root.enabled ? 1.0 : 0.55;
 
     HorizontalLayout {
-        padding-left: 14px;
-        padding-right: (show-clear && text != "" && !is-password) || allow-toggle-password ? 4px : 14px;
+        padding-left: flat ? 0px : 14px;
+        padding-right: flat ? 0px : ((show-clear && text != "" && !is-password) || allow-toggle-password ? 4px : 14px);
         spacing: 8px;
 
         if leading-icon != "": Text {
@@ -598,10 +599,10 @@ export component MarkdownTextEdit inherits Rectangle {
     out property <bool> has-focus <=> ti.has-focus;
     callback edited(string);
 
-    border-radius: 14px;
+    border-radius: 16px;
     background: Theme.surface;
     border-width: ti.has-focus ? 1.5px : 1px;
-    border-color: ti.has-focus ? Theme.accent : Theme.border;
+    border-color: ti.has-focus ? Theme.accent : Theme.border.with-alpha(0.7);
     clip: true;
 
     flick := Flickable {
@@ -699,7 +700,7 @@ export component ConfirmModal inherits Rectangle {
             card := Rectangle {
                 y: max(0px, (flick-modal.height - self.height) / 2);
                 width: parent.width;
-                border-radius: 20px;
+                border-radius: 24px;
                 background: Theme.surface;
                 border-width: 1px;
                 border-color: Theme.border;

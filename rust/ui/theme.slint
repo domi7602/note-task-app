@@ -3,15 +3,16 @@ export global Theme {
     in-out property <int> accent-index: 0;
     in-out property <int> font-scale-index: 1; // 0 = Compact, 1 = Default, 2 = Large
 
-    out property <color> bg: dark-mode ? #12121A : #F4F6FB;
-    out property <color> surface: dark-mode ? #1B1B26 : #FFFFFF;
-    out property <color> surface-alt: dark-mode ? #242434 : #E9ECF5;
-    out property <color> border: dark-mode ? #313147 : #CDD3E4;
-    out property <color> nav-bg: dark-mode ? #161621 : #FFFFFF;
+    // Calm slate neutrals (dark) / soft paper neutrals (light)
+    out property <color> bg: dark-mode ? #0E1015 : #F3F5F9;
+    out property <color> surface: dark-mode ? #161922 : #FFFFFF;
+    out property <color> surface-alt: dark-mode ? #1F2330 : #E9ECF3;
+    out property <color> border: dark-mode ? #2A2F3E : #D5DAE6;
+    out property <color> nav-bg: dark-mode ? #12141B : #FFFFFF;
 
-    out property <color> text-primary: dark-mode ? #F2F2FA : #121420;
-    out property <color> text-secondary: dark-mode ? #B4B4CC : #454962;
-    out property <color> text-muted: dark-mode ? #9191AD : #5B5F7A;
+    out property <color> text-primary: dark-mode ? #F4F5FA : #14161F;
+    out property <color> text-secondary: dark-mode ? #AEB4C8 : #4A5065;
+    out property <color> text-muted: dark-mode ? #8A90A6 : #6A7086;
 
     out property <color> accent:
         accent-index == 1 ? #3B82F6 :
@@ -58,15 +59,19 @@ export global Theme {
     // Consistent font & control scaling
     out property <float> font-scale-factor: font-scale-index == 0 ? 0.90 : font-scale-index == 2 ? 1.18 : 1.0;
 
-    out property <length> fs-title: font-scale-index == 0 ? 20px : font-scale-index == 2 ? 26px : 22px;
-    out property <length> fs-heading: font-scale-index == 0 ? 15px : font-scale-index == 2 ? 19px : 16px;
-    out property <length> fs-body: font-scale-index == 0 ? 13px : font-scale-index == 2 ? 16px : 14px;
-    out property <length> fs-small: font-scale-index == 0 ? 11px : font-scale-index == 2 ? 14px : 12px;
-    out property <length> fs-caption: font-scale-index == 0 ? 10px : font-scale-index == 2 ? 13px : 11px;
+    out property <length> fs-title: font-scale-index == 0 ? 21px : font-scale-index == 2 ? 28px : 24px;
+    out property <length> fs-heading: font-scale-index == 0 ? 15px : font-scale-index == 2 ? 20px : 17px;
+    out property <length> fs-body: font-scale-index == 0 ? 13px : font-scale-index == 2 ? 17px : 15px;
+    out property <length> fs-small: font-scale-index == 0 ? 11px : font-scale-index == 2 ? 15px : 13px;
+    out property <length> fs-caption: font-scale-index == 0 ? 10px : font-scale-index == 2 ? 13px : 12px;
     out property <length> fs-badge: font-scale-index == 0 ? 10px : font-scale-index == 2 ? 12px : 10.5px;
     out property <length> fs-icon: font-scale-index == 0 ? 15px : font-scale-index == 2 ? 19px : 16px;
 
+    // Shared shape & touch tokens
     out property <length> touch-min: 48px;
-    out property <length> chip-height: font-scale-index == 2 ? 38px : 34px;
-    out property <length> pill-height: font-scale-index == 2 ? 42px : 38px;
+    out property <length> chip-height: font-scale-index == 2 ? 38px : 36px;
+    out property <length> pill-height: font-scale-index == 2 ? 42px : 40px;
+    out property <length> radius-card: 18px;
+    out property <length> radius-field: 14px;
+    out property <length> radius-small: 10px;
 }

@@ -183,6 +183,11 @@ public class MainActivity extends NativeActivity {
         return new int[]{cachedTopDp, cachedBottomDp, cachedImeDp};
     }
 
+    /** ISO-639-1 language code of the system locale, used for first-run UI language. */
+    public String getSystemLanguage() {
+        return Locale.getDefault().getLanguage();
+    }
+
     private void maybeRequestNotificationPermissionOnStart() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
             return;

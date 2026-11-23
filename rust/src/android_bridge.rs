@@ -221,6 +221,10 @@ mod imp {
         .unwrap_or((0, 0, 0))
     }
 
+    pub fn get_system_language() -> Option<String> {
+        call_nullable_string_method("getSystemLanguage")
+    }
+
     pub fn has_notification_permission() -> bool {
         call_bool_method("hasNotificationPermission").unwrap_or(false)
     }
@@ -352,6 +356,10 @@ mod imp {
         (0, 0, 0)
     }
 
+    pub fn get_system_language() -> Option<String> {
+        None
+    }
+
     pub fn has_notification_permission() -> bool {
         true
     }
@@ -451,6 +459,11 @@ pub fn cancel_reminder(task_id: i64) {
 
 pub fn get_system_insets_dp() -> (i32, i32, i32) {
     imp::get_system_insets_dp()
+}
+
+/// ISO-639-1 language code of the Android system locale (e.g. "de"), if available.
+pub fn get_system_language() -> Option<String> {
+    imp::get_system_language()
 }
 
 pub fn has_notification_permission() -> bool {
