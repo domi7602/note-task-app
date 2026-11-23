@@ -235,7 +235,12 @@ pub fn is_overdue(
 
 /// Computes the next `"YYYY-MM-DD"` occurrence for a recurring task.
 /// Monthly recurrence clamps to the target month's end (e.g., Jan 31 -> Feb 28/29).
-pub fn next_occurrence(due_date: &str, recurrence: TaskRecurrence) -> Option<String> {
+/// `recur_days` is a Monday-first weekday bitmask used by `TaskRecurrence::Days`.
+pub fn next_occurrence(
+    due_date: &str,
+    recurrence: TaskRecurrence,
+    recur_days: i32,
+) -> Option<String> {
     if recurrence == TaskRecurrence::None {
         return None;
     }
@@ -248,6 +253,22 @@ pub fn next_occurrence(due_date: &str, recurrence: TaskRecurrence) -> Option<Str
             let (ty, tm) = if m == 12 { (y + 1, 1) } else { (y, m + 1) };
             let td = d.min(days_in_month(ty, tm));
             (ty, tm, td)
+        }
+        TaskRecurrence::Days => {
+            let mask = recur_days & crate::models::ALL_WEEKDAYS_MASK;
+            if mask == 0 {
+                return None;
+            }
+            let mut cursor = (y, m, d);
+            let mut found = None;
+            for _ in 0..7 {
+                cursor = add_days(cursor.0, cursor.1, cursor.2, 1);
+                if mask & (1 << weekday_mon0(cursor.0, cursor.1, cursor.2)) != 0 {
+                    found = Some(cursor);
+                    break;
+                }
+            }
+            found?
         }
     };
     Some(format!("{ny:04}-{nm:02}-{nd:02}"))
@@ -415,33 +436,52 @@ mod tests {
 
     #[test]
     fn test_next_occurrence() {
-        assert_eq!(next_occurrence("2026-11-21", TaskRecurrence::None), None);
+        assert_eq!(next_occurrence("2026-11-21", TaskRecurrence::None, 0), None);
         assert_eq!(
-            next_occurrence("2026-12-31", TaskRecurrence::Daily),
+            next_occurrence("2026-12-31", TaskRecurrence::Daily, 0),
             Some("2027-01-01".to_string())
         );
         assert_eq!(
-            next_occurrence("2026-11-28", TaskRecurrence::Weekly),
+            next_occurrence("2026-11-28", TaskRecurrence::Weekly, 0),
             Some("2026-12-05".to_string())
         );
         // Month-end clamping across leap and non-leap February and 30-day months
         assert_eq!(
-            next_occurrence("2026-01-31", TaskRecurrence::Monthly),
+            next_occurrence("2026-01-31", TaskRecurrence::Monthly, 0),
             Some("2026-02-28".to_string())
         );
         assert_eq!(
-            next_occurrence("2024-01-31", TaskRecurrence::Monthly),
+            next_occurrence("2024-01-31", TaskRecurrence::Monthly, 0),
             Some("2024-02-29".to_string())
         );
         assert_eq!(
-            next_occurrence("2026-03-31", TaskRecurrence::Monthly),
+            next_occurrence("2026-03-31", TaskRecurrence::Monthly, 0),
             Some("2026-04-30".to_string())
         );
         assert_eq!(
-            next_occurrence("2026-12-15", TaskRecurrence::Monthly),
+            next_occurrence("2026-12-15", TaskRecurrence::Monthly, 0),
             Some("2027-01-15".to_string())
         );
-        assert_eq!(next_occurrence("invalid", TaskRecurrence::Daily), None);
+        assert_eq!(next_occurrence("invalid", TaskRecurrence::Daily, 0), None);
+
+        // Weekday mask: 2026-11-21 is a Saturday.
+        // Mon–Fri mask skips the weekend to Monday 23.11.
+        assert_eq!(
+            next_occurrence("2026-11-21", TaskRecurrence::Days, 0b001_1111),
+            Some("2026-11-23".to_string())
+        );
+        // Sunday-only mask moves to the next day.
+        assert_eq!(
+            next_occurrence("2026-11-21", TaskRecurrence::Days, 0b100_0000),
+            Some("2026-11-22".to_string())
+        );
+        // Monday-only mask from a Monday jumps a full week.
+        assert_eq!(
+            next_occurrence("2026-11-23", TaskRecurrence::Days, 0b000_0001),
+            Some("2026-11-30".to_string())
+        );
+        // Empty mask means no recurrence.
+        assert_eq!(next_occurrence("2026-11-21", TaskRecurrence::Days, 0), None);
     }
 
     #[test]

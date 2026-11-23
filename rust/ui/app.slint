@@ -815,6 +815,33 @@ component TodayAgendaCard inherits Rectangle {
     }
 }
 
+// Compact weekday selector chip for the task editor.
+component DayChip inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    callback clicked();
+
+    width: 36px;
+    height: 34px;
+    border-radius: 9px;
+    background: active ? Theme.accent-soft : Theme.surface-alt;
+    border-width: 1px;
+    border-color: active ? Theme.accent.with-alpha(0.45) : Theme.border.with-alpha(0.5);
+
+    Text {
+        text: root.label;
+        color: active ? Theme.accent-text : Theme.text-secondary;
+        font-size: Theme.fs-caption;
+        font-weight: active ? 700 : 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
 export component MainWindow inherits Window {
     title: "VaultNotes";
     background: Theme.bg;
@@ -918,7 +945,14 @@ export component MainWindow inherits Window {
     in-out property <int> task-edit-priority: 1;
     in-out property <int> task-edit-category-idx: 0;
     in-out property <string> task-edit-due-label: "";
-    in-out property <int> task-edit-recurrence: 0; // 0 = None, 1 = Daily, 2 = Weekly, 3 = Monthly
+    in-out property <int> task-edit-recurrence: 0; // 0 = None, 1 = Daily, 2 = Weekly, 3 = Monthly, 4 = Days
+    in-out property <bool> task-edit-day-0: false; // Mo
+    in-out property <bool> task-edit-day-1: false; // Di
+    in-out property <bool> task-edit-day-2: false; // Mi
+    in-out property <bool> task-edit-day-3: false; // Do
+    in-out property <bool> task-edit-day-4: false; // Fr
+    in-out property <bool> task-edit-day-5: false; // Sa
+    in-out property <bool> task-edit-day-6: false; // So
     in-out property <int> task-edit-lead-min: -1;
     in-out property <bool> task-edit-is-alarm: false;
 
@@ -993,6 +1027,7 @@ export component MainWindow inherits Window {
     callback clear-completed-tasks();
     callback open-task-edit(int);
     callback save-task-edit();
+    callback toggle-task-edit-day(int);
     callback close-task-edit();
     callback open-task-edit-calendar();
     callback clear-task-edit-due();
@@ -3336,16 +3371,88 @@ export component MainWindow inherits Window {
                                         clicked => { root.task-edit-recurrence = 1; }
                                     }
                                     TagChip {
-                                        label: is-de ? "Wöchentlich" : "Weekly";
+                                        label: is-de ? "Woche" : "Weekly";
                                         show-dot: false;
                                         active: task-edit-recurrence == 2;
                                         clicked => { root.task-edit-recurrence = 2; }
                                     }
                                     TagChip {
-                                        label: is-de ? "Monatlich" : "Monthly";
+                                        label: is-de ? "Monat" : "Monthly";
                                         show-dot: false;
                                         active: task-edit-recurrence == 3;
                                         clicked => { root.task-edit-recurrence = 3; }
+                                    }
+                                    TagChip {
+                                        label: is-de ? "Tage" : "Days";
+                                        show-dot: false;
+                                        active: task-edit-recurrence == 4;
+                                        clicked => {
+                                            root.task-edit-recurrence = 4;
+                                            if (!root.task-edit-day-0 && !root.task-edit-day-1 && !root.task-edit-day-2 && !root.task-edit-day-3 && !root.task-edit-day-4 && !root.task-edit-day-5 && !root.task-edit-day-6) {
+                                                // Default to Mon–Fri when switching to weekday mode.
+                                                root.task-edit-day-0 = true;
+                                                root.task-edit-day-1 = true;
+                                                root.task-edit-day-2 = true;
+                                                root.task-edit-day-3 = true;
+                                                root.task-edit-day-4 = true;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if task-edit-recurrence == 4: VerticalLayout {
+                                spacing: 4px;
+                                Text {
+                                    text: is-de ? "Wochentage" : "Weekdays";
+                                    color: Theme.text-muted;
+                                    font-size: Theme.fs-caption;
+                                }
+                                Flickable {
+                                    height: Theme.touch-min;
+                                    interactive: true;
+                                    viewport-height: self.height;
+                                    viewport-width: max(self.width, te-days-row.preferred-width);
+
+                                    te-days-row := HorizontalLayout {
+                                        height: parent.height;
+                                        spacing: 6px;
+
+                                        DayChip {
+                                            label: is-de ? "Mo" : "Mon";
+                                            active: root.task-edit-day-0;
+                                            clicked => { root.toggle-task-edit-day(0); }
+                                        }
+                                        DayChip {
+                                            label: is-de ? "Di" : "Tue";
+                                            active: root.task-edit-day-1;
+                                            clicked => { root.toggle-task-edit-day(1); }
+                                        }
+                                        DayChip {
+                                            label: is-de ? "Mi" : "Wed";
+                                            active: root.task-edit-day-2;
+                                            clicked => { root.toggle-task-edit-day(2); }
+                                        }
+                                        DayChip {
+                                            label: is-de ? "Do" : "Thu";
+                                            active: root.task-edit-day-3;
+                                            clicked => { root.toggle-task-edit-day(3); }
+                                        }
+                                        DayChip {
+                                            label: is-de ? "Fr" : "Fri";
+                                            active: root.task-edit-day-4;
+                                            clicked => { root.toggle-task-edit-day(4); }
+                                        }
+                                        DayChip {
+                                            label: is-de ? "Sa" : "Sat";
+                                            active: root.task-edit-day-5;
+                                            clicked => { root.toggle-task-edit-day(5); }
+                                        }
+                                        DayChip {
+                                            label: is-de ? "So" : "Sun";
+                                            active: root.task-edit-day-6;
+                                            clicked => { root.toggle-task-edit-day(6); }
+                                        }
                                     }
                                 }
                             }

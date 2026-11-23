@@ -430,6 +430,7 @@ struct TaskEditSnapshot {
     category_idx: i32,
     due_label: String,
     recurrence: i32,
+    recur_days: i32,
     lead_min: i32,
     is_alarm: bool,
 }
@@ -955,7 +956,8 @@ impl AppState {
                 }
                 let is_overdue =
                     !t.is_done && calendar::is_overdue(&t.due_date, &t.due_time, ty, tm, td, th, tmin);
-                let recurrence_label = t.recurrence.badge_label(is_de).to_string();
+                let recurrence_label =
+                    crate::models::recurrence_badge(t.recurrence, t.recur_days, is_de);
 
                 TaskRowUiSnapshot {
                     id: t.id as i32,
@@ -1377,6 +1379,7 @@ impl AppState {
             category_idx,
             due_label,
             recurrence: task.recurrence as i32,
+            recur_days: task.recur_days,
             lead_min: task.remind_lead_min,
             is_alarm: task.is_alarm,
         })
@@ -1554,6 +1557,28 @@ fn apply_open_editor(ui: &MainWindow, snap: OpenEditorSnapshot) {
     ui.set_editor_open(true);
 }
 
+fn task_edit_days_mask(ui: &MainWindow) -> i32 {
+    let mut mask = 0;
+    if ui.get_task_edit_day_0() { mask |= 1; }
+    if ui.get_task_edit_day_1() { mask |= 2; }
+    if ui.get_task_edit_day_2() { mask |= 4; }
+    if ui.get_task_edit_day_3() { mask |= 8; }
+    if ui.get_task_edit_day_4() { mask |= 16; }
+    if ui.get_task_edit_day_5() { mask |= 32; }
+    if ui.get_task_edit_day_6() { mask |= 64; }
+    mask
+}
+
+fn set_task_edit_days(ui: &MainWindow, mask: i32) {
+    ui.set_task_edit_day_0(mask & 1 != 0);
+    ui.set_task_edit_day_1(mask & 2 != 0);
+    ui.set_task_edit_day_2(mask & 4 != 0);
+    ui.set_task_edit_day_3(mask & 8 != 0);
+    ui.set_task_edit_day_4(mask & 16 != 0);
+    ui.set_task_edit_day_5(mask & 32 != 0);
+    ui.set_task_edit_day_6(mask & 64 != 0);
+}
+
 fn apply_task_edit(ui: &MainWindow, snap: TaskEditSnapshot) {
     ui.set_task_edit_id(snap.id);
     ui.set_task_edit_title(SharedString::from(snap.title));
@@ -1561,6 +1586,7 @@ fn apply_task_edit(ui: &MainWindow, snap: TaskEditSnapshot) {
     ui.set_task_edit_category_idx(snap.category_idx);
     ui.set_task_edit_due_label(SharedString::from(snap.due_label));
     ui.set_task_edit_recurrence(snap.recurrence);
+    set_task_edit_days(ui, snap.recur_days);
     ui.set_task_edit_lead_min(snap.lead_min);
     ui.set_task_edit_is_alarm(snap.is_alarm);
     ui.set_task_edit_open(true);
@@ -3145,6 +3171,7 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
                                 &due_time,
                                 qs.lead_min,
                                 TaskRecurrence::None,
+                                0,
                                 is_alarm,
                             )
                             .map(|id| (id, quick_sched.clone()))
@@ -3535,6 +3562,19 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
     }
 
     {
+        let ui_weak = ui.as_weak();
+        ui.on_toggle_task_edit_day(move |bit| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let cur = task_edit_days_mask(&ui);
+            let next = cur ^ (1 << bit);
+            // Keep at least one weekday selected.
+            if next != 0 {
+                set_task_edit_days(&ui, next);
+            }
+        });
+    }
+
+    {
         let state = state.clone();
         let ui_weak = ui.as_weak();
         let toast_timer = toast_timer.clone();
@@ -3545,6 +3585,7 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
             let prio = Priority::from_i32(ui.get_task_edit_priority());
             let cat_idx = ui.get_task_edit_category_idx();
             let recurrence = TaskRecurrence::from_i32(ui.get_task_edit_recurrence());
+            let recur_days = task_edit_days_mask(&ui);
             let lead_min = ui.get_task_edit_lead_min();
             let is_alarm = lead_min >= 0 && ui.get_task_edit_is_alarm();
             let ed_cat = ui.get_editor_category_id();
@@ -3607,6 +3648,7 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
                                     &due_time,
                                     lead_min,
                                     recurrence,
+                                    recur_days,
                                     is_alarm,
                                 )
                                 .map_err(|e| s.make_err_toast(&e)),
@@ -5128,6 +5170,7 @@ mod tests {
                 "09:00",
                 5,
                 TaskRecurrence::Daily,
+                0,
                 true,
             )
             .unwrap();

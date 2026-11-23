@@ -127,6 +127,7 @@ pub enum TaskRecurrence {
     Daily = 1,
     Weekly = 2,
     Monthly = 3,
+    Days = 4,
 }
 
 impl TaskRecurrence {
@@ -135,6 +136,7 @@ impl TaskRecurrence {
             1 => TaskRecurrence::Daily,
             2 => TaskRecurrence::Weekly,
             3 => TaskRecurrence::Monthly,
+            4 => TaskRecurrence::Days,
             _ => TaskRecurrence::None,
         }
     }
@@ -144,6 +146,7 @@ impl TaskRecurrence {
             "daily" => TaskRecurrence::Daily,
             "weekly" => TaskRecurrence::Weekly,
             "monthly" => TaskRecurrence::Monthly,
+            "days" => TaskRecurrence::Days,
             _ => TaskRecurrence::None,
         }
     }
@@ -154,6 +157,7 @@ impl TaskRecurrence {
             TaskRecurrence::Daily => "daily",
             TaskRecurrence::Weekly => "weekly",
             TaskRecurrence::Monthly => "monthly",
+            TaskRecurrence::Days => "days",
         }
     }
 
@@ -167,18 +171,44 @@ impl TaskRecurrence {
             (TaskRecurrence::Daily, false) => "Daily",
             (TaskRecurrence::Weekly, false) => "Weekly",
             (TaskRecurrence::Monthly, false) => "Monthly",
+            (TaskRecurrence::Days, false) => "Days",
             (TaskRecurrence::None, true) => "Keine",
             (TaskRecurrence::Daily, true) => "Täglich",
             (TaskRecurrence::Weekly, true) => "Wöchentlich",
             (TaskRecurrence::Monthly, true) => "Monatlich",
+            (TaskRecurrence::Days, true) => "Tage",
         }
     }
+}
 
-    pub fn badge_label(self, is_de: bool) -> &'static str {
-        match self {
-            TaskRecurrence::None => "",
-            _ => self.label_localized(is_de),
-        }
+/// Bitmask helpers: Monday = bit 0 … Sunday = bit 6.
+pub const ALL_WEEKDAYS_MASK: i32 = 0b111_1111;
+
+pub fn format_weekday_mask(mask: i32, is_de: bool) -> String {
+    let mask = mask & ALL_WEEKDAYS_MASK;
+    if mask == ALL_WEEKDAYS_MASK {
+        return if is_de { "Täglich" } else { "Daily" }.to_string();
+    }
+    let names = if is_de {
+        ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
+    } else {
+        ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+    };
+    let parts: Vec<&str> = names
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| mask & (1 << i) != 0)
+        .map(|(_, n)| *n)
+        .collect();
+    parts.join(", ")
+}
+
+/// Human-readable repeat label; for `Days` the weekday mask is formatted.
+pub fn recurrence_badge(recurrence: TaskRecurrence, recur_days: i32, is_de: bool) -> String {
+    match recurrence {
+        TaskRecurrence::None => String::new(),
+        TaskRecurrence::Days => format_weekday_mask(recur_days, is_de),
+        other => other.label_localized(is_de).to_string(),
     }
 }
 
@@ -198,6 +228,9 @@ pub struct TaskItem {
     pub remind_lead_min: i32,
     #[serde(default)]
     pub recurrence: TaskRecurrence,
+    /// Weekday bitmask for `TaskRecurrence::Days` (Monday = bit 0 … Sunday = bit 6).
+    #[serde(default)]
+    pub recur_days: i32,
     #[serde(default)]
     pub deleted_ts: i64,
     #[serde(default)]
@@ -219,6 +252,7 @@ impl Default for TaskItem {
             due_time: String::new(),
             remind_lead_min: -1,
             recurrence: TaskRecurrence::None,
+            recur_days: 0,
             deleted_ts: 0,
             is_alarm: false,
             updated_ts: 0,
@@ -388,9 +422,21 @@ mod tests {
         }
         assert_eq!(TaskRecurrence::from_i32(99), TaskRecurrence::None);
         assert_eq!(TaskRecurrence::from_db_str("unknown"), TaskRecurrence::None);
-        assert_eq!(TaskRecurrence::None.badge_label(true), "");
-        assert_eq!(TaskRecurrence::Weekly.badge_label(true), "Wöchentlich");
-        assert_eq!(TaskRecurrence::Weekly.badge_label(false), "Weekly");
+        assert_eq!(recurrence_badge(TaskRecurrence::None, 0, true), "");
+        assert_eq!(recurrence_badge(TaskRecurrence::Weekly, 0, true), "Wöchentlich");
+        assert_eq!(recurrence_badge(TaskRecurrence::Weekly, 0, false), "Weekly");
+        assert_eq!(
+            recurrence_badge(TaskRecurrence::Days, 0b001_1111, true),
+            "Mo, Di, Mi, Do, Fr"
+        );
+        assert_eq!(
+            recurrence_badge(TaskRecurrence::Days, 0b100_0000, false),
+            "Sun"
+        );
+        assert_eq!(
+            recurrence_badge(TaskRecurrence::Days, ALL_WEEKDAYS_MASK, true),
+            "Täglich"
+        );
     }
 
     #[test]

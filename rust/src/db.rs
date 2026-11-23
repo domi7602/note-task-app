@@ -11,7 +11,7 @@ use std::fmt;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const LATEST_SCHEMA_VERSION: i64 = 3;
+const LATEST_SCHEMA_VERSION: i64 = 4;
 
 #[derive(Debug)]
 pub enum VaultError {
@@ -332,7 +332,7 @@ impl VaultDb {
             tx.commit()?;
         }
 
-        if current < LATEST_SCHEMA_VERSION {
+        if current < 3 {
             let tx = self.conn.unchecked_transaction()?;
 
             tx.execute_batch(
@@ -375,6 +375,20 @@ impl VaultDb {
             }
 
             tx.execute_batch("PRAGMA user_version = 3;")?;
+            tx.commit()?;
+        }
+
+        if current < 4 {
+            let tx = self.conn.unchecked_transaction()?;
+
+            if !self.has_column("tasks", "recur_days")? {
+                tx.execute(
+                    "ALTER TABLE tasks ADD COLUMN recur_days INTEGER NOT NULL DEFAULT 0",
+                    [],
+                )?;
+            }
+
+            tx.execute_batch("PRAGMA user_version = 4;")?;
             tx.commit()?;
         }
 
@@ -1310,6 +1324,7 @@ impl VaultDb {
         due_time: String,
         remind_lead_min: i32,
         recurrence_str: String,
+        recur_days: i32,
         deleted_ts: i64,
         is_alarm: i32,
         updated_ts: i64,
@@ -1326,6 +1341,7 @@ impl VaultDb {
             due_time,
             remind_lead_min,
             recurrence: TaskRecurrence::from_db_str(&recurrence_str),
+            recur_days,
             deleted_ts,
             is_alarm: is_alarm != 0,
             updated_ts,
@@ -1336,7 +1352,7 @@ impl VaultDb {
         self.ensure_unlocked()?;
         let mut stmt = self.conn.prepare(
             "SELECT id, title, is_done, priority, due_label, category_id, due_date, due_time,
-                    remind_lead_min, recurrence, deleted_ts, is_alarm, updated_ts
+                    remind_lead_min, recurrence, recur_days, deleted_ts, is_alarm, updated_ts
              FROM tasks WHERE deleted_ts = 0 ORDER BY is_done ASC, priority DESC, id DESC",
         )?;
         let raw_rows = stmt.query_map([], |row| {
@@ -1351,16 +1367,17 @@ impl VaultDb {
                 row.get::<_, String>(7)?,
                 row.get::<_, i32>(8)?,
                 row.get::<_, String>(9)?,
-                row.get::<_, i64>(10)?,
-                row.get::<_, i32>(11)?,
-                row.get::<_, i64>(12)?,
+                row.get::<_, i32>(10)?,
+                row.get::<_, i64>(11)?,
+                row.get::<_, i32>(12)?,
+                row.get::<_, i64>(13)?,
             ))
         })?;
         let mut tasks = Vec::new();
         for row in raw_rows {
-            let (id, title, done, prio, dl, cat, dd, dt, lead, rec, dts, alarm, uts) = row?;
+            let (id, title, done, prio, dl, cat, dd, dt, lead, rec, days, dts, alarm, uts) = row?;
             tasks.push(self.task_from_raw(
-                id, title, done, prio, dl, cat, dd, dt, lead, rec, dts, alarm, uts,
+                id, title, done, prio, dl, cat, dd, dt, lead, rec, days, dts, alarm, uts,
             )?);
         }
         Ok(tasks)
@@ -1370,7 +1387,7 @@ impl VaultDb {
         self.ensure_unlocked()?;
         let mut stmt = self.conn.prepare(
             "SELECT id, title, is_done, priority, due_label, category_id, due_date, due_time,
-                    remind_lead_min, recurrence, deleted_ts, is_alarm, updated_ts
+                    remind_lead_min, recurrence, recur_days, deleted_ts, is_alarm, updated_ts
              FROM tasks WHERE deleted_ts > 0 ORDER BY deleted_ts DESC, id DESC",
         )?;
         let raw_rows = stmt.query_map([], |row| {
@@ -1385,16 +1402,17 @@ impl VaultDb {
                 row.get::<_, String>(7)?,
                 row.get::<_, i32>(8)?,
                 row.get::<_, String>(9)?,
-                row.get::<_, i64>(10)?,
-                row.get::<_, i32>(11)?,
-                row.get::<_, i64>(12)?,
+                row.get::<_, i32>(10)?,
+                row.get::<_, i64>(11)?,
+                row.get::<_, i32>(12)?,
+                row.get::<_, i64>(13)?,
             ))
         })?;
         let mut tasks = Vec::new();
         for row in raw_rows {
-            let (id, title, done, prio, dl, cat, dd, dt, lead, rec, dts, alarm, uts) = row?;
+            let (id, title, done, prio, dl, cat, dd, dt, lead, rec, days, dts, alarm, uts) = row?;
             tasks.push(self.task_from_raw(
-                id, title, done, prio, dl, cat, dd, dt, lead, rec, dts, alarm, uts,
+                id, title, done, prio, dl, cat, dd, dt, lead, rec, days, dts, alarm, uts,
             )?);
         }
         Ok(tasks)
@@ -1430,6 +1448,7 @@ impl VaultDb {
             due_time,
             remind_lead_min,
             TaskRecurrence::None,
+            0,
             is_alarm,
         )
     }
@@ -1445,6 +1464,7 @@ impl VaultDb {
         due_time: &str,
         remind_lead_min: i32,
         recurrence: TaskRecurrence,
+        recur_days: i32,
         is_alarm: bool,
     ) -> Result<i64> {
         self.ensure_unlocked()?;
@@ -1459,8 +1479,8 @@ impl VaultDb {
 
         self.conn.execute(
             "INSERT INTO tasks (title, is_done, priority, due_label, category_id, due_date, due_time,
-                                remind_lead_min, recurrence, deleted_ts, is_alarm, updated_ts)
-             VALUES (?1, 0, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?10)",
+                                remind_lead_min, recurrence, recur_days, deleted_ts, is_alarm, updated_ts)
+             VALUES (?1, 0, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?10, ?11)",
             params![
                 stored_title,
                 priority as i32,
@@ -1470,6 +1490,7 @@ impl VaultDb {
                 due_time.trim(),
                 remind_lead_min,
                 recurrence.as_db_str(),
+                recur_days,
                 i32::from(is_alarm),
                 now
             ],
@@ -1489,6 +1510,7 @@ impl VaultDb {
         due_time: &str,
         remind_lead_min: i32,
         recurrence: TaskRecurrence,
+        recur_days: i32,
         is_alarm: bool,
     ) -> Result<()> {
         self.ensure_unlocked()?;
@@ -1505,8 +1527,8 @@ impl VaultDb {
             "UPDATE tasks
              SET title = ?1, priority = ?2, due_label = ?3, category_id = ?4,
                  due_date = ?5, due_time = ?6, remind_lead_min = ?7,
-                 recurrence = ?8, is_alarm = ?9, updated_ts = ?10
-             WHERE id = ?11 AND deleted_ts = 0",
+                 recurrence = ?8, recur_days = ?9, is_alarm = ?10, updated_ts = ?11
+             WHERE id = ?12 AND deleted_ts = 0",
             params![
                 stored_title,
                 priority as i32,
@@ -1516,6 +1538,7 @@ impl VaultDb {
                 due_time.trim(),
                 remind_lead_min,
                 recurrence.as_db_str(),
+                recur_days,
                 i32::from(is_alarm),
                 now,
                 id
@@ -1564,10 +1587,10 @@ impl VaultDb {
         let now = now_unix_secs();
         let tx = self.conn.unchecked_transaction()?;
 
-        let row: Option<(String, i32, i32, i64, String, String, i32, String, i32)> = tx
+        let row: Option<(String, i32, i32, i64, String, String, i32, String, i32, i32)> = tx
             .query_row(
                 "SELECT title, is_done, priority, category_id, due_date, due_time,
-                        remind_lead_min, recurrence, is_alarm
+                        remind_lead_min, recurrence, recur_days, is_alarm
                  FROM tasks WHERE id = ?1 AND deleted_ts = 0",
                 params![id],
                 |r| {
@@ -1581,6 +1604,7 @@ impl VaultDb {
                         r.get(6)?,
                         r.get(7)?,
                         r.get(8)?,
+                        r.get(9)?,
                     ))
                 },
             )
@@ -1595,6 +1619,7 @@ impl VaultDb {
             due_time,
             remind_lead_min,
             recurrence_str,
+            recur_days,
             is_alarm,
         )) = row
         else {
@@ -1616,15 +1641,15 @@ impl VaultDb {
             } else {
                 fallback_today_ymd
             };
-            if let Some(next_date) = calendar::next_occurrence(base_date, recurrence) {
+            if let Some(next_date) = calendar::next_occurrence(base_date, recurrence, recur_days) {
                 let next_due_label = next_date.clone();
                 // Re-encrypt title with fresh nonce if crypto active; plaintext otherwise.
                 let plain_title = self.decrypt_field(&raw_title)?;
                 let stored_title = self.encrypt_field(&plain_title)?;
                 tx.execute(
                     "INSERT INTO tasks (title, is_done, priority, due_label, category_id, due_date, due_time,
-                                        remind_lead_min, recurrence, deleted_ts, is_alarm, updated_ts)
-                     VALUES (?1, 0, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?10)",
+                                        remind_lead_min, recurrence, recur_days, deleted_ts, is_alarm, updated_ts)
+                     VALUES (?1, 0, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?10, ?11)",
                     params![
                         stored_title,
                         priority,
@@ -1634,6 +1659,7 @@ impl VaultDb {
                         due_time,
                         remind_lead_min,
                         recurrence.as_db_str(),
+                        recur_days,
                         is_alarm,
                         now
                     ],
@@ -1956,8 +1982,8 @@ impl VaultDb {
             let stored_title = self.encrypt_field(&task.title)?;
             tx.execute(
                 "INSERT INTO tasks (id, title, is_done, priority, due_label, category_id, due_date, due_time,
-                                    remind_lead_min, recurrence, deleted_ts, is_alarm, updated_ts)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                                    remind_lead_min, recurrence, recur_days, deleted_ts, is_alarm, updated_ts)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                 params![
                     task.id,
                     stored_title,
@@ -1969,6 +1995,7 @@ impl VaultDb {
                     task.due_time,
                     task.remind_lead_min,
                     task.recurrence.as_db_str(),
+                    task.recur_days,
                     task.deleted_ts,
                     i32::from(task.is_alarm),
                     task.updated_ts
@@ -2259,6 +2286,7 @@ mod tests {
                 "09:30",
                 15,
                 TaskRecurrence::Monthly,
+                0,
                 true,
             )
             .unwrap();
@@ -2273,6 +2301,7 @@ mod tests {
             "10:00",
             30,
             TaskRecurrence::Monthly,
+            0,
             true,
         )
         .unwrap();
@@ -2312,6 +2341,7 @@ mod tests {
                 "09:00",
                 10,
                 TaskRecurrence::Daily,
+                0,
                 false,
             )
             .unwrap();
@@ -2462,6 +2492,7 @@ mod tests {
             "08:00",
             10,
             TaskRecurrence::Weekly,
+            0,
             true,
         )
         .unwrap();
