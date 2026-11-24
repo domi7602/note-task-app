@@ -274,6 +274,16 @@ pub fn next_occurrence(
     Some(format!("{ny:04}-{nm:02}-{nd:02}"))
 }
 
+pub fn format_date_with_weekday(year: i32, month: i32, day: i32, is_de: bool) -> String {
+    let wd = weekday_mon0(year, month, day) as usize;
+    let wd_label = if is_de {
+        ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"][wd]
+    } else {
+        ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][wd]
+    };
+    format!("{wd_label}, {day:02}.{month:02}.{year:04}")
+}
+
 pub fn format_due_short(
     year: i32,
     month: i32,
@@ -502,5 +512,14 @@ mod tests {
         assert_eq!(format_relative_ts(1000, 1300, true), "vor 5 Min.");
         assert_eq!(format_relative_ts(1000, 8200, false), "2h ago");
         assert_eq!(format_relative_ts(1000, 101_000, true), "Gestern");
+    }
+
+    #[test]
+    fn test_format_date_with_weekday() {
+        assert_eq!(format_date_with_weekday(2026, 11, 24, true), "Di, 24.11.2026");
+        assert_eq!(
+            format_date_with_weekday(2026, 11, 24, false),
+            "Tue, 24.11.2026"
+        );
     }
 }

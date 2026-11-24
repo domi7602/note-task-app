@@ -58,6 +58,13 @@ export struct AgendaTaskItem {
     is-overdue: bool,
 }
 
+export struct AgendaEventItem {
+    id: int,
+    title: string,
+    time: string,
+    category-color: color,
+}
+
 export struct CalendarDayItem {
     day: int,
     in-month: bool,
@@ -89,12 +96,13 @@ export struct LinkedNoteItem {
 }
 
 export struct MarkdownBlockData {
-    kind: int,       // 0 = Paragraph, 1 = Heading, 2 = Bullet, 3 = Numbered, 4 = Checkbox, 5 = Quote, 6 = Code
+    kind: int,       // 0 = Paragraph, 1 = Heading, 2 = Bullet, 3 = Numbered, 4 = Checkbox, 5 = Quote, 6 = Code, 7 = Divider
     level: int,      // Heading level (1..3) or Numbered item index
     text: string,
     checked: bool,
     line-idx: int,
     links: [string],
+    code-lang: string,
 }
 
 export struct TrashItemData {
@@ -488,10 +496,10 @@ component TaskRow inherits Rectangle {
                 }
             }
 
-        // Subtle overflow menu (delete asks for confirmation)
+        // Dezentes Papierkorb-Icon (öffnet Lösch-Bestätigung)
         IconActionButton {
-            icon-kind: "more-vertical";
-            icon-size: 18px;
+            icon-kind: "trash";
+            icon-size: 17px;
             visual-size: 34px;
             a11y-label: (is-de ? "Aufgabe löschen: " : "Delete task: ") + task.title;
             danger: false;
@@ -728,6 +736,33 @@ component MarkdownPreviewView inherits Rectangle {
 
                     VerticalLayout {
                         padding: 12px;
+                        spacing: 6px;
+
+                        if block.code-lang != "": HorizontalLayout {
+                            alignment: start;
+
+                            Rectangle {
+                                height: max(20px, lang-txt.preferred-height + 4px);
+                                border-radius: 6px;
+                                background: Theme.surface-alt;
+
+                                HorizontalLayout {
+                                    padding-left: 7px;
+                                    padding-right: 7px;
+                                    alignment: center;
+
+                                    lang-txt := Text {
+                                        text: block.code-lang;
+                                        color: Theme.text-muted;
+                                        font-size: Theme.fs-badge;
+                                        font-weight: 700;
+                                        letter-spacing: 0.4px;
+                                        vertical-alignment: center;
+                                        accessible-role: none;
+                                    }
+                                }
+                            }
+                        }
 
                         Text {
                             text: block.text;
@@ -735,6 +770,20 @@ component MarkdownPreviewView inherits Rectangle {
                             font-size: Theme.fs-small;
                             wrap: word-wrap;
                         }
+                    }
+                }
+
+                // 7 = Horizontale Trennlinie (---, ***, ___)
+                if block.kind == 7: Rectangle {
+                    height: 12px;
+                    background: transparent;
+
+                    Rectangle {
+                        x: 0px;
+                        y: (parent.height - self.height) / 2;
+                        width: 100%;
+                        height: 1px;
+                        background: Theme.border;
                     }
                 }
 
@@ -764,11 +813,15 @@ component MarkdownPreviewView inherits Rectangle {
     }
 }
 
-// Compact "today" agenda shown below the notes list.
+// Kompakte „Heute“-Agenda unter der Notizliste (heutige Termine + heutige/überfällige Aufgaben).
 component TodayAgendaCard inherits Rectangle {
-    in property <[AgendaTaskItem]> tasks;
+    in property <[AgendaEventItem]> events: [];
+    in property <[AgendaTaskItem]> tasks: [];
     in property <bool> is-de: false;
+    callback open-event(int);
     callback toggle(int);
+
+    property <int> total-count: events.length + tasks.length;
 
     border-radius: Theme.radius-card;
     background: Theme.surface;
@@ -804,16 +857,22 @@ component TodayAgendaCard inherits Rectangle {
             Rectangle { horizontal-stretch: 1; }
 
             Text {
-                text: tasks.length == 1
-                    ? (is-de ? "1 offen" : "1 open")
-                    : (tasks.length + (is-de ? " offen" : " open"));
+                text: total-count == 0
+                    ? (is-de ? "Alles frei" : "All clear")
+                    : (events.length > 0 && tasks.length > 0)
+                        ? (events.length + (is-de ? (events.length == 1 ? " Termin · " : " Termine · ") : (events.length == 1 ? " event · " : " events · "))
+                            + tasks.length + (is-de ? (tasks.length == 1 ? " Aufgabe" : " Aufgaben") : (tasks.length == 1 ? " task" : " tasks")))
+                        : events.length > 0
+                            ? (events.length == 1 ? (is-de ? "1 Termin" : "1 event") : (events.length + (is-de ? " Termine" : " events")))
+                            : (tasks.length == 1 ? (is-de ? "1 offen" : "1 open") : (tasks.length + (is-de ? " offen" : " open")));
                 color: Theme.text-muted;
                 font-size: Theme.fs-caption;
                 vertical-alignment: center;
+                overflow: elide;
             }
         }
 
-        if tasks.length == 0: HorizontalLayout {
+        if total-count == 0: HorizontalLayout {
             spacing: 10px;
             padding-top: 6px;
             padding-bottom: 6px;
@@ -835,11 +894,106 @@ component TodayAgendaCard inherits Rectangle {
             }
 
             Text {
-                text: is-de ? "Heute ist nichts fällig" : "Nothing due today";
+                text: is-de ? "Heute steht nichts an" : "Nothing scheduled today";
                 color: Theme.text-muted;
                 font-size: Theme.fs-small;
                 vertical-alignment: center;
                 horizontal-stretch: 1;
+            }
+        }
+
+        for ev in events: Rectangle {
+            height: Theme.touch-min;
+            border-radius: Theme.radius-small;
+            background: ev-ta.pressed ? Theme.surface-alt : transparent;
+
+            accessible-role: button;
+            accessible-label: ev.time + ", " + ev.title;
+            accessible-action-default => { root.open-event(ev.id); }
+
+            HorizontalLayout {
+                spacing: 10px;
+                padding-left: 4px;
+                padding-right: 4px;
+
+                Rectangle {
+                    width: 22px;
+                    height: 22px;
+                    border-radius: 11px;
+                    background: Theme.accent-soft;
+                    y: (parent.height - self.height) / 2;
+
+                    VectorIcon {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        kind: "clock";
+                        icon-size: 13px;
+                        icon-color: Theme.accent-text;
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 1px;
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+
+                    Text {
+                        text: ev.title;
+                        color: Theme.text-primary;
+                        font-size: Theme.fs-small;
+                        font-weight: 600;
+                        overflow: elide;
+                        accessible-role: none;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 6px;
+
+                        Rectangle {
+                            width: 6px;
+                            height: 6px;
+                            border-radius: 3px;
+                            background: ev.category-color;
+                            y: (parent.height - self.height) / 2;
+                        }
+
+                        Text {
+                            text: ev.time + (is-de ? " · Termin" : " · Event");
+                            color: Theme.accent-text;
+                            font-size: Theme.fs-caption;
+                            font-weight: 600;
+                            overflow: elide;
+                            accessible-role: none;
+                        }
+                    }
+                }
+
+                VectorIcon {
+                    kind: "chevron-right";
+                    icon-size: 15px;
+                    icon-color: Theme.text-muted;
+                    y: (parent.height - self.height) / 2;
+                }
+            }
+
+            ev-ta := TouchArea {
+                width: 100%;
+                height: 100%;
+                clicked => { root.open-event(ev.id); }
+            }
+        }
+
+        if events.length > 0 && tasks.length > 0: Rectangle {
+            height: 9px;
+            background: transparent;
+
+            Rectangle {
+                x: 4px;
+                y: 4px;
+                width: parent.width - 8px;
+                height: 1px;
+                background: Theme.border-subtle;
             }
         }
 
@@ -952,11 +1106,14 @@ component EventCard inherits Rectangle {
             alignment: center;
             spacing: 2px;
 
-            VectorIcon {
-                kind: "clock";
-                icon-size: 16px;
-                icon-color: Theme.accent-text;
-                x: (parent.width - self.width) / 2;
+            HorizontalLayout {
+                alignment: center;
+
+                VectorIcon {
+                    kind: "clock";
+                    icon-size: 16px;
+                    icon-color: Theme.accent-text;
+                }
             }
 
             Text {
@@ -1052,12 +1209,15 @@ component EventDayCell inherits Rectangle {
             horizontal-alignment: center;
         }
 
-        Rectangle {
-            width: day.event-count > 0 ? 5px : 0px;
-            height: day.event-count > 0 ? 5px : 0px;
-            border-radius: 2.5px;
-            background: Theme.accent;
-            x: (parent.width - self.width) / 2;
+        if day.event-count > 0: HorizontalLayout {
+            alignment: center;
+
+            Rectangle {
+                width: 5px;
+                height: 5px;
+                border-radius: 2.5px;
+                background: Theme.accent;
+            }
         }
     }
 
@@ -1145,6 +1305,7 @@ export component MainWindow inherits Window {
     // Task planner state
     in-out property <[TaskRowItem]> tasks: [];
     in-out property <[AgendaTaskItem]> agenda-tasks: [];
+    in-out property <[AgendaEventItem]> agenda-events: [];
     in-out property <int> task-filter: 0; // 0 = Open, 1 = High, 2 = Done, 3 = All
     in-out property <string> task-search-query: "";
     in-out property <int> open-tasks-count: 0;
@@ -1193,6 +1354,7 @@ export component MainWindow inherits Window {
     in property <[EventItemData]> events: [];
     in property <int> event-month-count: 0;
     in property <int> event-today-count: 0;
+    in property <bool> event-is-today-selected: true;
 
     // Event editor state
     in-out property <bool> event-editor-open: false;
@@ -1202,7 +1364,10 @@ export component MainWindow inherits Window {
     in-out property <string> event-edit-category-name: "General";
     in-out property <color> event-edit-category-color: Theme.accent;
     in-out property <string> event-edit-date: "";
+    in-out property <string> event-edit-date-label: "";
     in-out property <string> event-edit-time: "09:00";
+    in-out property <int> event-edit-hour: 9;
+    in-out property <int> event-edit-minute: 0;
     in-out property <int> event-edit-lead-min: -1;
 
     // Calendar & Reminder Picker state
@@ -1289,6 +1454,7 @@ export component MainWindow inherits Window {
     callback event-prev-month();
     callback event-next-month();
     callback event-select-day(int);
+    callback event-jump-today();
     callback open-new-event();
     callback open-event(int);
     callback close-event();
@@ -1296,6 +1462,7 @@ export component MainWindow inherits Window {
     callback delete-event();
     callback event-adjust-date(int);
     callback event-adjust-time(int);
+    callback event-set-time(string);
     callback event-select-category(int);
     callback event-set-lead(int);
 
@@ -1393,6 +1560,14 @@ export component MainWindow inherits Window {
                     root.cal-cancel();
                     return accept;
                 }
+                if (root.delete-event-confirm-open) {
+                    root.delete-event-confirm-open = false;
+                    return accept;
+                }
+                if (root.delete-task-confirm-open) {
+                    root.delete-task-confirm-open = false;
+                    return accept;
+                }
                 if (root.confirm-clear-done-open) {
                     root.confirm-clear-done-open = false;
                     return accept;
@@ -1407,6 +1582,11 @@ export component MainWindow inherits Window {
                 }
                 if (root.security-modal-open) {
                     root.security-modal-open = false;
+                    return accept;
+                }
+                if (root.event-editor-open) {
+                    root.event-editor-open = false;
+                    root.close-event();
                     return accept;
                 }
                 if (root.task-edit-open) {
@@ -1621,8 +1801,8 @@ export component MainWindow inherits Window {
                         edited => { root.editor-content-changed(); }
                     }
 
-                    // Tier 2a: Note actions (clean vector icons & calm surfaces)
-                    Flickable {
+                    // Tier 2a: Notiz-Aktionen (bei offener Tastatur im Bearbeitungsmodus ausgeblendet für mehr Schreibfläche)
+                    if inset-ime <= 48px || editor-preview-mode: Flickable {
                         height: Theme.touch-min;
                         vertical-stretch: 0;
                         interactive: true;
@@ -1719,7 +1899,7 @@ export component MainWindow inherits Window {
                     }
 
                     // Collapsible category picker strip
-                    if editor-cat-picker-open: Flickable {
+                    if editor-cat-picker-open && (inset-ime <= 48px || editor-preview-mode): Flickable {
                         height: Theme.touch-min;
                         vertical-stretch: 0;
                         interactive: true;
@@ -1742,8 +1922,8 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    // Parsed #tag chips strip
-                    if editor-tags.length > 0: Flickable {
+                    // Parsed #tag chips strip (bei offener Tastatur im Bearbeitungsmodus ausgeblendet)
+                    if editor-tags.length > 0 && (inset-ime <= 48px || editor-preview-mode): Flickable {
                         height: Theme.touch-min;
                         vertical-stretch: 0;
                         interactive: true;
@@ -2149,8 +2329,10 @@ export component MainWindow inherits Window {
                             }
 
                             if note-search == "" && selected-note-category == 0: TodayAgendaCard {
+                                events: root.agenda-events;
                                 tasks: root.agenda-tasks;
                                 is-de: root.is-de;
+                                open-event(id) => { root.open-event(id); }
                                 toggle(id) => { root.toggle-task(id); }
                             }
                         }
@@ -2312,7 +2494,8 @@ export component MainWindow inherits Window {
                                 }
 
                                 ActionPill {
-                                    label: is-de ? "+ Neu" : "+ Add";
+                                    label: is-de ? "Neu" : "Add";
+                                    icon-kind: "plus";
                                     primary: true;
                                     enabled: new-task-title != "";
                                     a11y-label: is-de ? "Aufgabe hinzufügen" : "Add task";
@@ -2405,7 +2588,8 @@ export component MainWindow inherits Window {
                                     }
 
                                     TagChip {
-                                        label: new-task-has-schedule ? (is-de ? "Termin ✓" : "Date ✓") : (is-de ? "Termin" : "Date");
+                                        label: is-de ? "Termin" : "Date";
+                                        leading-icon-kind: new-task-has-schedule ? "check" : "calendar";
                                         show-dot: false;
                                         active: new-task-has-schedule;
                                         a11y-label: is-de ? "Termin und Erinnerung wählen" : "Schedule date and reminder";
@@ -2413,8 +2597,9 @@ export component MainWindow inherits Window {
                                     }
 
                                     TagChip {
-                                        label: new-task-category-name + (task-options-open ? " ▴" : " ▾");
+                                        label: new-task-category-name;
                                         dot-color: new-task-category-color;
+                                        chevron: task-options-open ? 2 : 1;
                                         active: task-options-open;
                                         a11y-label: is-de ? "Kategorie wählen" : "Choose category";
                                         clicked => { root.task-options-open = !root.task-options-open; }
@@ -2615,7 +2800,8 @@ export component MainWindow inherits Window {
                                         }
 
                                         if task-search-query == "" && selected-task-category == 0: ActionPill {
-                                            label: is-de ? "+ Aufgabe hinzufügen" : "+ Add a task";
+                                            label: is-de ? "Aufgabe hinzufügen" : "Add a task";
+                                            icon-kind: "plus";
                                             primary: true;
                                             clicked => { task-add-input.focus-input(); }
                                         }
@@ -2656,15 +2842,19 @@ export component MainWindow inherits Window {
 
                         HorizontalLayout {
                             alignment: space-between;
+                            spacing: 8px;
 
                             VerticalLayout {
                                 spacing: 2px;
+                                horizontal-stretch: 1;
+                                min-width: 0px;
 
                                 Text {
                                     text: is-de ? "Termine" : "Events";
                                     color: Theme.text-primary;
                                     font-size: Theme.fs-title;
                                     font-weight: 800;
+                                    overflow: elide;
                                 }
 
                                 Text {
@@ -2673,25 +2863,19 @@ export component MainWindow inherits Window {
                                         : (event-month-count == 1 ? "1 event this month" : event-month-count + " events this month");
                                     color: Theme.text-muted;
                                     font-size: Theme.fs-small;
+                                    overflow: elide;
                                 }
                             }
 
-                            if event-today-count > 0: Rectangle {
-                                width: 66px;
-                                height: 30px;
-                                border-radius: 15px;
-                                background: Theme.accent-soft;
-                                border-width: 1px;
-                                border-color: Theme.accent.with-alpha(0.35);
-
-                                Text {
-                                    text: is-de ? ("Heute " + event-today-count) : ("Today " + event-today-count);
-                                    color: Theme.accent-text;
-                                    font-size: Theme.fs-caption;
-                                    font-weight: 800;
-                                    horizontal-alignment: center;
-                                    vertical-alignment: center;
-                                }
+                            if event-today-count > 0 || !event-is-today-selected: TagChip {
+                                label: event-today-count > 0
+                                    ? (is-de ? ("Heute · " + event-today-count) : ("Today · " + event-today-count))
+                                    : (is-de ? "Heute" : "Today");
+                                leading-icon-kind: "calendar";
+                                show-dot: false;
+                                active: !event-is-today-selected || event-today-count > 0;
+                                a11y-label: is-de ? "Zu Heute springen" : "Jump to today";
+                                clicked => { root.event-jump-today(); }
                             }
                         }
 
@@ -2734,23 +2918,26 @@ export component MainWindow inherits Window {
                                 }
 
                                 HorizontalLayout {
-                                    alignment: space-between;
+                                    width: 100%;
+                                    spacing: 3px;
                                     for label in (is-de ? ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"] : ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]): Text {
+                                        width: (event-cal-grid.width - 18px) / 7;
                                         text: label;
                                         color: Theme.text-muted;
                                         font-size: Theme.fs-caption;
                                         font-weight: 700;
                                         horizontal-alignment: center;
-                                        horizontal-stretch: 1;
                                     }
                                 }
 
-                                VerticalLayout {
+                                event-cal-grid := VerticalLayout {
+                                    width: 100%;
                                     spacing: 3px;
                                     for row-idx in 6: HorizontalLayout {
+                                        width: 100%;
                                         spacing: 3px;
                                         for col-idx in 7: EventDayCell {
-                                            horizontal-stretch: 1;
+                                            width: (event-cal-grid.width - 18px) / 7;
                                             day: event-days[row-idx * 7 + col-idx];
                                             clicked(day) => { root.event-select-day(day); }
                                         }
@@ -2782,7 +2969,8 @@ export component MainWindow inherits Window {
                             }
 
                             ActionPill {
-                                label: is-de ? "+ Termin" : "+ Event";
+                                label: is-de ? "Termin" : "Event";
+                                icon-kind: "plus";
                                 primary: true;
                                 clicked => { root.open-new-event(); }
                             }
@@ -2801,11 +2989,14 @@ export component MainWindow inherits Window {
                                 padding: 18px;
                                 spacing: 7px;
 
-                                VectorIcon {
-                                    kind: "calendar";
-                                    icon-size: 28px;
-                                    icon-color: Theme.text-muted;
-                                    x: (parent.width - self.width) / 2;
+                                HorizontalLayout {
+                                    alignment: center;
+
+                                    VectorIcon {
+                                        kind: "calendar";
+                                        icon-size: 28px;
+                                        icon-color: Theme.text-muted;
+                                    }
                                 }
 
                                 Text {
@@ -3269,13 +3460,15 @@ export component MainWindow inherits Window {
 
                                     ActionPill {
                                         horizontal-stretch: 1;
-                                        label: is-de ? "↑ Exportieren" : "↑ Export Backup";
+                                        label: is-de ? "Exportieren" : "Export Backup";
+                                        icon-kind: "upload";
                                         clicked => { root.export-vault-backup(); }
                                     }
 
                                     ActionPill {
                                         horizontal-stretch: 1;
-                                        label: is-de ? "↓ Importieren" : "↓ Import Backup";
+                                        label: is-de ? "Importieren" : "Import Backup";
+                                        icon-kind: "download";
                                         clicked => { root.import-vault-backup(); }
                                     }
                                 }
@@ -3283,6 +3476,7 @@ export component MainWindow inherits Window {
                                 ActionPill {
                                     label: (is-de ? "Papierkorb öffnen" : "Open Trash")
                                         + (trash-count > 0 ? (" (" + trash-count + ")") : "");
+                                    icon-kind: "trash";
                                     clicked => { root.open-trash(); }
                                 }
                             }
@@ -3329,11 +3523,20 @@ export component MainWindow inherits Window {
                                                 font-weight: 600;
                                                 overflow: elide;
                                             }
-                                            Text {
-                                                text: has-notif-perm ? (is-de ? "✓ Erlaubt" : "✓ Allowed") : (is-de ? "Deaktiviert" : "Disabled");
-                                                color: has-notif-perm ? Theme.success : Theme.warning;
-                                                font-size: Theme.fs-caption;
-                                                font-weight: 700;
+                                            HorizontalLayout {
+                                                spacing: 4px;
+                                                if has-notif-perm: VectorIcon {
+                                                    kind: "check";
+                                                    icon-size: 12px;
+                                                    icon-color: Theme.success;
+                                                    y: (parent.height - self.height) / 2;
+                                                }
+                                                Text {
+                                                    text: has-notif-perm ? (is-de ? "Erlaubt" : "Allowed") : (is-de ? "Deaktiviert" : "Disabled");
+                                                    color: has-notif-perm ? Theme.success : Theme.warning;
+                                                    font-size: Theme.fs-caption;
+                                                    font-weight: 700;
+                                                }
                                             }
                                         }
 
@@ -3367,11 +3570,20 @@ export component MainWindow inherits Window {
                                                 font-weight: 600;
                                                 overflow: elide;
                                             }
-                                            Text {
-                                                text: has-exact-alarm-perm ? (is-de ? "✓ Aktiv" : "✓ Granted") : (is-de ? "Eingeschränkt" : "Restricted");
-                                                color: has-exact-alarm-perm ? Theme.success : Theme.warning;
-                                                font-size: Theme.fs-caption;
-                                                font-weight: 700;
+                                            HorizontalLayout {
+                                                spacing: 4px;
+                                                if has-exact-alarm-perm: VectorIcon {
+                                                    kind: "check";
+                                                    icon-size: 12px;
+                                                    icon-color: Theme.success;
+                                                    y: (parent.height - self.height) / 2;
+                                                }
+                                                Text {
+                                                    text: has-exact-alarm-perm ? (is-de ? "Aktiv" : "Granted") : (is-de ? "Eingeschränkt" : "Restricted");
+                                                    color: has-exact-alarm-perm ? Theme.success : Theme.warning;
+                                                    font-size: Theme.fs-caption;
+                                                    font-weight: 700;
+                                                }
                                             }
                                         }
 
@@ -3405,11 +3617,20 @@ export component MainWindow inherits Window {
                                                 font-weight: 600;
                                                 overflow: elide;
                                             }
-                                            Text {
-                                                text: has-fullscreen-perm ? (is-de ? "✓ Erlaubt" : "✓ Allowed") : (is-de ? "Deaktiviert" : "Disabled");
-                                                color: has-fullscreen-perm ? Theme.success : Theme.warning;
-                                                font-size: Theme.fs-caption;
-                                                font-weight: 700;
+                                            HorizontalLayout {
+                                                spacing: 4px;
+                                                if has-fullscreen-perm: VectorIcon {
+                                                    kind: "check";
+                                                    icon-size: 12px;
+                                                    icon-color: Theme.success;
+                                                    y: (parent.height - self.height) / 2;
+                                                }
+                                                Text {
+                                                    text: has-fullscreen-perm ? (is-de ? "Erlaubt" : "Allowed") : (is-de ? "Deaktiviert" : "Disabled");
+                                                    color: has-fullscreen-perm ? Theme.success : Theme.warning;
+                                                    font-size: Theme.fs-caption;
+                                                    font-weight: 700;
+                                                }
                                             }
                                         }
 
@@ -3507,7 +3728,8 @@ export component MainWindow inherits Window {
                                     }
 
                                     ActionPill {
-                                        label: is-de ? "+ Neu" : "+ Add";
+                                        label: is-de ? "Neu" : "Add";
+                                        icon-kind: "plus";
                                         primary: true;
                                         enabled: new-cat-name != "";
                                         clicked => { root.add-category(root.new-cat-name, root.new-cat-color-index); }
@@ -3651,7 +3873,7 @@ export component MainWindow inherits Window {
                 NavTabButton {
                     x: 0px;
                     y: 1px;
-                    width: parent.width * 22 / 100;
+                    width: parent.width / 4;
                     height: parent.height - 1px;
                     icon-text: "◈";
                     icon-kind: 0;
@@ -3666,9 +3888,9 @@ export component MainWindow inherits Window {
                 }
 
                 NavTabButton {
-                    x: parent.width * 22 / 100;
+                    x: parent.width / 4;
                     y: 1px;
-                    width: parent.width * 24 / 100;
+                    width: parent.width / 4;
                     height: parent.height - 1px;
                     icon-text: "✓";
                     icon-kind: 1;
@@ -3684,9 +3906,9 @@ export component MainWindow inherits Window {
                 }
 
                 NavTabButton {
-                    x: parent.width * 46 / 100;
+                    x: (parent.width * 2) / 4;
                     y: 1px;
-                    width: parent.width * 32 / 100;
+                    width: parent.width / 4;
                     height: parent.height - 1px;
                     icon-text: "▦";
                     icon-kind: 3;
@@ -3702,13 +3924,13 @@ export component MainWindow inherits Window {
                 }
 
                 NavTabButton {
-                    x: parent.width * 78 / 100;
+                    x: (parent.width * 3) / 4;
                     y: 1px;
-                    width: parent.width * 22 / 100;
+                    width: parent.width / 4;
                     height: parent.height - 1px;
                     icon-text: "✦";
                     icon-kind: 2;
-                    label: is-de ? "Einstellungen" : "Settings";
+                    label: is-de ? "Optionen" : "Settings";
                     active: active-tab == 3;
                     clicked => {
                         root-focus.focus();
@@ -4230,12 +4452,26 @@ export component MainWindow inherits Window {
                                             alignment: center;
                                             spacing: 3px;
 
-                                            Text {
-                                                text: (item.is-note ? "◆ " : (item.is-event ? "▦ " : "✓ ")) + item.title;
-                                                color: Theme.text-primary;
-                                                font-size: Theme.fs-body;
-                                                font-weight: 700;
-                                                overflow: elide;
+                                            HorizontalLayout {
+                                                spacing: 6px;
+                                                min-width: 0px;
+
+                                                VectorIcon {
+                                                    kind: item.is-note ? "note" : (item.is-event ? "calendar" : "checklist");
+                                                    icon-size: 14px;
+                                                    icon-color: Theme.text-muted;
+                                                    y: (parent.height - self.height) / 2;
+                                                }
+
+                                                Text {
+                                                    text: item.title;
+                                                    color: Theme.text-primary;
+                                                    font-size: Theme.fs-body;
+                                                    font-weight: 700;
+                                                    overflow: elide;
+                                                    horizontal-stretch: 1;
+                                                    min-width: 0px;
+                                                }
                                             }
                                             Text {
                                                 text: item.subtitle != ""
@@ -4479,7 +4715,8 @@ export component MainWindow inherits Window {
                                 spacing: 8px;
 
                                 IconActionButton {
-                                    icon-text: "−";
+                                    icon-kind: "chevron-left";
+                                    surface-bg: Theme.surface-alt;
                                     a11y-label: is-de ? "Tag zurück" : "Previous day";
                                     clicked => { root.event-adjust-date(-1); }
                                 }
@@ -4493,17 +4730,19 @@ export component MainWindow inherits Window {
                                     border-color: Theme.border-subtle;
 
                                     Text {
-                                        text: event-edit-date;
+                                        text: event-edit-date-label != "" ? event-edit-date-label : event-edit-date;
                                         color: Theme.text-primary;
                                         font-size: Theme.fs-body;
                                         font-weight: 700;
                                         horizontal-alignment: center;
                                         vertical-alignment: center;
+                                        overflow: elide;
                                     }
                                 }
 
                                 IconActionButton {
-                                    icon-text: "+";
+                                    icon-kind: "chevron-right";
+                                    surface-bg: Theme.surface-alt;
                                     a11y-label: is-de ? "Tag vor" : "Next day";
                                     clicked => { root.event-adjust-date(1); }
                                 }
@@ -4521,26 +4760,29 @@ export component MainWindow inherits Window {
                             }
 
                             HorizontalLayout {
-                                spacing: 8px;
+                                alignment: center;
+                                spacing: 3px;
 
                                 IconActionButton {
-                                    icon-text: "−15";
-                                    a11y-label: is-de ? "15 Minuten früher" : "15 minutes earlier";
-                                    clicked => { root.event-adjust-time(-15); }
+                                    width: 44px;
+                                    visual-size: 38px;
+                                    icon-kind: "minus";
+                                    surface-bg: Theme.surface-alt;
+                                    a11y-label: is-de ? "Stunde verringern" : "Decrease hour";
+                                    clicked => { root.event-adjust-time(-60); }
                                 }
 
                                 Rectangle {
-                                    horizontal-stretch: 1;
-                                    height: Theme.touch-min;
-                                    border-radius: 12px;
+                                    width: 44px;
+                                    height: 40px;
+                                    y: (parent.height - self.height) / 2;
+                                    border-radius: 10px;
                                     background: Theme.surface-alt;
-                                    border-width: 1px;
-                                    border-color: Theme.border-subtle;
 
                                     Text {
-                                        text: event-edit-time;
+                                        text: (event-edit-hour < 10 ? "0" : "") + event-edit-hour;
                                         color: Theme.text-primary;
-                                        font-size: Theme.fs-body;
+                                        font-size: Theme.fs-heading;
                                         font-weight: 800;
                                         horizontal-alignment: center;
                                         vertical-alignment: center;
@@ -4548,9 +4790,75 @@ export component MainWindow inherits Window {
                                 }
 
                                 IconActionButton {
-                                    icon-text: "+15";
-                                    a11y-label: is-de ? "15 Minuten später" : "15 minutes later";
-                                    clicked => { root.event-adjust-time(15); }
+                                    width: 44px;
+                                    visual-size: 38px;
+                                    icon-kind: "plus";
+                                    surface-bg: Theme.surface-alt;
+                                    a11y-label: is-de ? "Stunde erhöhen" : "Increase hour";
+                                    clicked => { root.event-adjust-time(60); }
+                                }
+
+                                Text {
+                                    text: ":";
+                                    color: Theme.text-primary;
+                                    font-size: Theme.fs-heading;
+                                    font-weight: 800;
+                                    vertical-alignment: center;
+                                }
+
+                                IconActionButton {
+                                    width: 44px;
+                                    visual-size: 38px;
+                                    icon-kind: "minus";
+                                    surface-bg: Theme.surface-alt;
+                                    a11y-label: is-de ? "5 Minuten früher" : "5 minutes earlier";
+                                    clicked => { root.event-adjust-time(-5); }
+                                }
+
+                                Rectangle {
+                                    width: 44px;
+                                    height: 40px;
+                                    y: (parent.height - self.height) / 2;
+                                    border-radius: 10px;
+                                    background: Theme.surface-alt;
+
+                                    Text {
+                                        text: (event-edit-minute < 10 ? "0" : "") + event-edit-minute;
+                                        color: Theme.text-primary;
+                                        font-size: Theme.fs-heading;
+                                        font-weight: 800;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                IconActionButton {
+                                    width: 44px;
+                                    visual-size: 38px;
+                                    icon-kind: "plus";
+                                    surface-bg: Theme.surface-alt;
+                                    a11y-label: is-de ? "5 Minuten später" : "5 minutes later";
+                                    clicked => { root.event-adjust-time(5); }
+                                }
+                            }
+
+                            // Schnellzeiten
+                            Flickable {
+                                height: Theme.touch-min;
+                                interactive: true;
+                                viewport-height: self.height;
+                                viewport-width: max(self.width, event-quick-time-row.preferred-width);
+
+                                event-quick-time-row := HorizontalLayout {
+                                    height: parent.height;
+                                    spacing: 6px;
+                                    alignment: start;
+                                    for preset in ["09:00", "12:00", "15:00", "18:00"]: TagChip {
+                                        label: preset;
+                                        show-dot: false;
+                                        active: event-edit-time == preset;
+                                        clicked => { root.event-set-time(preset); }
+                                    }
                                 }
                             }
                         }
@@ -4566,7 +4874,7 @@ export component MainWindow inherits Window {
                             }
 
                             Flickable {
-                                height: 40px;
+                                height: Theme.touch-min;
                                 interactive: true;
                                 viewport-height: self.height;
                                 viewport-width: max(self.width, event-cat-row.preferred-width);
@@ -4574,6 +4882,7 @@ export component MainWindow inherits Window {
                                 event-cat-row := HorizontalLayout {
                                     height: parent.height;
                                     spacing: 6px;
+                                    alignment: start;
                                     for cat in categories: TagChip {
                                         label: cat.name;
                                         dot-color: cat.color;
@@ -4595,7 +4904,7 @@ export component MainWindow inherits Window {
                             }
 
                             Flickable {
-                                height: 40px;
+                                height: Theme.touch-min;
                                 interactive: true;
                                 viewport-height: self.height;
                                 viewport-width: max(self.width, event-reminder-row.preferred-width);
@@ -4603,33 +4912,40 @@ export component MainWindow inherits Window {
                                 event-reminder-row := HorizontalLayout {
                                     height: parent.height;
                                     spacing: 6px;
+                                    alignment: start;
                                     TagChip {
                                         label: is-de ? "Aus" : "Off";
+                                        show-dot: false;
                                         active: event-edit-lead-min == -1;
                                         clicked => { root.event-set-lead(-1); }
                                     }
                                     TagChip {
                                         label: is-de ? "Pünktlich" : "On time";
+                                        show-dot: false;
                                         active: event-edit-lead-min == 0;
                                         clicked => { root.event-set-lead(0); }
                                     }
                                     TagChip {
                                         label: is-de ? "10 Min" : "10 min";
+                                        show-dot: false;
                                         active: event-edit-lead-min == 10;
                                         clicked => { root.event-set-lead(10); }
                                     }
                                     TagChip {
                                         label: is-de ? "30 Min" : "30 min";
+                                        show-dot: false;
                                         active: event-edit-lead-min == 30;
                                         clicked => { root.event-set-lead(30); }
                                     }
                                     TagChip {
                                         label: is-de ? "1 Std" : "1 hour";
+                                        show-dot: false;
                                         active: event-edit-lead-min == 60;
                                         clicked => { root.event-set-lead(60); }
                                     }
                                     TagChip {
                                         label: is-de ? "1 Tag" : "1 day";
+                                        show-dot: false;
                                         active: event-edit-lead-min == 1440;
                                         clicked => { root.event-set-lead(1440); }
                                     }
@@ -4642,6 +4958,7 @@ export component MainWindow inherits Window {
 
                             if event-edit-id >= 0: ActionPill {
                                 label: is-de ? "Löschen" : "Delete";
+                                icon-kind: "trash";
                                 danger: true;
                                 clicked => { root.delete-event-confirm-open = true; }
                             }
@@ -4650,6 +4967,7 @@ export component MainWindow inherits Window {
                                 horizontal-stretch: 1;
                                 label: is-de ? "Speichern" : "Save";
                                 primary: true;
+                                enabled: event-edit-title != "";
                                 clicked => { root.save-event(); }
                             }
                         }
@@ -5164,12 +5482,11 @@ export component MainWindow inherits Window {
                 padding-bottom: 4px;
                 spacing: 6px;
 
-                Text {
-                    text: status-is-error ? "!" : "✓";
-                    color: status-is-error ? Theme.danger : Theme.accent-text;
-                    font-size: Theme.fs-body;
-                    font-weight: 800;
-                    vertical-alignment: center;
+                VectorIcon {
+                    kind: status-is-error ? "alert" : "check";
+                    icon-size: 16px;
+                    icon-color: status-is-error ? Theme.danger : Theme.accent-text;
+                    y: (parent.height - self.height) / 2;
                 }
 
                 Text {

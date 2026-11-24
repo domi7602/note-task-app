@@ -352,6 +352,7 @@ pub enum BlockKind {
         language: String,
         code: String,
     },
+    Divider,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -370,6 +371,7 @@ impl MarkdownBlock {
             | BlockKind::Checkbox { text, .. }
             | BlockKind::Quote { text } => text,
             BlockKind::Code { code, .. } => code,
+            BlockKind::Divider => "",
         }
     }
 

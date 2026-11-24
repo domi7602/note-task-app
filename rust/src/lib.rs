@@ -12,9 +12,9 @@ use crate::models::{
     TaskFilter, TaskItem, TaskRecurrence, TextSegment,
 };
 use crate::vault::{
-    count_markdown_checkboxes, extract_markdown_todos, extract_tags, extract_wikilinks,
-    filter_notes, filter_tasks, has_meaningful_body_for_reading, make_note_snippet,
-    parse_markdown_blocks, toggle_markdown_checkbox,
+    append_markdown_snippet, count_markdown_checkboxes, extract_markdown_todos, extract_tags,
+    extract_wikilinks, filter_notes, filter_tasks, has_meaningful_body_for_reading,
+    make_note_snippet, parse_markdown_blocks, toggle_markdown_checkbox,
 };
 use slint::{Color, ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use std::cell::RefCell;
@@ -46,6 +46,14 @@ fn now_unix_secs() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(1)
+}
+
+fn format_event_date_label(date: &str, is_de: bool) -> String {
+    if let Some((y, m, d)) = calendar::parse_date_ymd(date) {
+        calendar::format_date_with_weekday(y, m, d, is_de)
+    } else {
+        date.to_string()
+    }
 }
 
 fn shift_event_date(date: &str, delta_days: i32) -> String {
@@ -177,41 +185,54 @@ fn reminder_not_scheduled_msg(is_de: bool) -> String {
     }
 }
 
+fn event_reminder_not_scheduled_msg(is_de: bool) -> String {
+    if is_de {
+        "Termin gespeichert — Erinnerung konnte nicht geplant werden (Zeit liegt in der Vergangenheit oder Berechtigung fehlt)".to_string()
+    } else {
+        "Event saved — reminder could not be scheduled (time in the past or permission missing)"
+            .to_string()
+    }
+}
+
 fn blocks_to_preview_data(blocks: &[MarkdownBlock]) -> Vec<MarkdownBlockData> {
     blocks
         .iter()
         .map(|block| {
-            let (kind, level, checked, line_idx, fallback_text) = match &block.kind {
-                BlockKind::Paragraph { text } => (0, 0, false, -1, text.as_str()),
+            let (kind, level, checked, line_idx, fallback_text, code_lang) = match &block.kind {
+                BlockKind::Paragraph { text } => (0, 0, false, -1, text.as_str(), ""),
                 BlockKind::Heading { level, text } => {
-                    (1, (*level as i32).clamp(1, 3), false, -1, text.as_str())
+                    (1, (*level as i32).clamp(1, 3), false, -1, text.as_str(), "")
                 }
-                BlockKind::Bullet { text } => (2, 0, false, -1, text.as_str()),
+                BlockKind::Bullet { text } => (2, 0, false, -1, text.as_str(), ""),
                 BlockKind::Numbered { number, text } => {
-                    (3, *number as i32, false, -1, text.as_str())
+                    (3, *number as i32, false, -1, text.as_str(), "")
                 }
                 BlockKind::Checkbox {
                     line_idx,
                     checked,
                     text,
-                } => (4, 0, *checked, *line_idx as i32, text.as_str()),
-                BlockKind::Quote { text } => (5, 0, false, -1, text.as_str()),
-                BlockKind::Code { code, .. } => (6, 0, false, -1, code.as_str()),
+                } => (4, 0, *checked, *line_idx as i32, text.as_str(), ""),
+                BlockKind::Quote { text } => (5, 0, false, -1, text.as_str(), ""),
+                BlockKind::Code { language, code } => {
+                    (6, 0, false, -1, code.as_str(), language.trim())
+                }
+                BlockKind::Divider => (7, 0, false, -1, "", ""),
             };
 
-            let display_text =
-                if matches!(block.kind, BlockKind::Code { .. }) || block.segments.is_empty() {
-                    fallback_text.to_string()
-                } else {
-                    let mut out = String::new();
-                    for seg in &block.segments {
-                        match seg {
-                            TextSegment::Plain(p) => out.push_str(p),
-                            TextSegment::WikiLink { display, .. } => out.push_str(display),
-                        }
+            let display_text = if matches!(block.kind, BlockKind::Code { .. } | BlockKind::Divider)
+                || block.segments.is_empty()
+            {
+                fallback_text.to_string()
+            } else {
+                let mut out = String::new();
+                for seg in &block.segments {
+                    match seg {
+                        TextSegment::Plain(p) => out.push_str(p),
+                        TextSegment::WikiLink { display, .. } => out.push_str(display),
                     }
-                    out
-                };
+                }
+                out
+            };
 
             let links: Vec<SharedString> = block
                 .wikilinks()
@@ -226,6 +247,7 @@ fn blocks_to_preview_data(blocks: &[MarkdownBlock]) -> Vec<MarkdownBlockData> {
                 checked,
                 line_idx,
                 links: ModelRc::new(VecModel::from(links)),
+                code_lang: SharedString::from(code_lang),
             }
         })
         .collect()
@@ -400,6 +422,14 @@ struct AgendaTaskUiSnapshot {
 }
 
 #[derive(Debug, Clone)]
+struct AgendaEventUiSnapshot {
+    id: i32,
+    title: String,
+    time: String,
+    category_color: Color,
+}
+
+#[derive(Debug, Clone)]
 struct EventDayUiSnapshot {
     day: i32,
     in_month: bool,
@@ -426,6 +456,7 @@ struct EventUiSnapshot {
     selected_events: Vec<EventRowUiSnapshot>,
     month_event_count: i32,
     today_event_count: i32,
+    is_today_selected: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -452,6 +483,7 @@ struct UiSnapshot {
     selected_task_category_color: Color,
     tasks: Vec<TaskRowUiSnapshot>,
     agenda_tasks: Vec<AgendaTaskUiSnapshot>,
+    agenda_events: Vec<AgendaEventUiSnapshot>,
     events: EventUiSnapshot,
     trash_count: i32,
     vault_lock_enabled: bool,
@@ -502,6 +534,7 @@ struct EventEditSnapshot {
     category_name: String,
     category_color: Color,
     event_date: String,
+    event_date_label: String,
     event_time: String,
     remind_lead_min: i32,
 }
@@ -915,6 +948,14 @@ impl AppState {
         }
     }
 
+    fn jump_event_today(&mut self, today: (i32, i32, i32)) {
+        self.event_view_year = today.0;
+        self.event_view_month = today.1;
+        self.event_selected_year = today.0;
+        self.event_selected_month = today.1;
+        self.event_selected_day = today.2;
+    }
+
     fn build_event_snapshot(&self, now: (i32, i32, i32, i32, i32)) -> EventUiSnapshot {
         let is_de = self.is_de();
         let today = (now.0, now.1, now.2);
@@ -987,16 +1028,18 @@ impl AppState {
             })
             .collect();
 
-        let weekday = calendar::weekday_mon0(
+        let selected_date_label = calendar::format_date_with_weekday(
             self.event_selected_year,
             self.event_selected_month,
             self.event_selected_day,
-        ) as usize;
-        let weekday_label = if is_de {
-            ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"][weekday]
-        } else {
-            ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][weekday]
-        };
+            is_de,
+        );
+        let is_today_selected = (self.event_view_year, self.event_view_month) == (today.0, today.1)
+            && (
+                self.event_selected_year,
+                self.event_selected_month,
+                self.event_selected_day,
+            ) == today;
 
         EventUiSnapshot {
             month_label: format!(
@@ -1005,29 +1048,31 @@ impl AppState {
                 self.event_view_year
             ),
             days,
-            selected_date_label: format!(
-                "{weekday_label}, {:02}.{:02}.{}",
-                self.event_selected_day, self.event_selected_month, self.event_selected_year
-            ),
+            selected_date_label,
             selected_events,
             month_event_count,
             today_event_count,
+            is_today_selected,
         }
     }
 
     fn build_event_edit_snapshot(&self, event_id: Option<i64>) -> EventEditSnapshot {
+        let is_de = self.is_de();
         let event = event_id.and_then(|id| self.events.iter().find(|event| event.id == id));
         let category_id = event.map(|event| event.category_id).unwrap_or(1);
         let (category_name, category_color) = self.category_meta(category_id);
+        let event_date = event
+            .map(|event| event.event_date.clone())
+            .unwrap_or_else(|| self.event_date_string());
+        let event_date_label = format_event_date_label(&event_date, is_de);
         EventEditSnapshot {
             id: event.map(|event| event.id as i32).unwrap_or(-1),
             title: event.map(|event| event.title.clone()).unwrap_or_default(),
             category_id: category_id as i32,
             category_name,
             category_color,
-            event_date: event
-                .map(|event| event.event_date.clone())
-                .unwrap_or_else(|| self.event_date_string()),
+            event_date,
+            event_date_label,
             event_time: event
                 .map(|event| event.event_time.clone())
                 .unwrap_or_else(|| "09:00".to_string()),
@@ -1347,6 +1392,25 @@ impl AppState {
             })
             .collect();
 
+        let mut agenda_events: Vec<AgendaEventUiSnapshot> = if self.vault_locked {
+            Vec::new()
+        } else {
+            self.events
+                .iter()
+                .filter(|event| event.event_date == today_ymd)
+                .map(|event| {
+                    let (_, cat_color) = self.category_meta(event.category_id);
+                    AgendaEventUiSnapshot {
+                        id: event.id as i32,
+                        title: event.title.clone(),
+                        time: event.event_time.clone(),
+                        category_color: cat_color,
+                    }
+                })
+                .collect()
+        };
+        agenda_events.sort_by(|a, b| a.time.cmp(&b.time).then_with(|| a.id.cmp(&b.id)));
+
         let trash_count = (self.deleted_notes_count
             + self.deleted_tasks_count
             + self.deleted_events_count) as i32;
@@ -1375,6 +1439,7 @@ impl AppState {
             selected_task_category_color,
             tasks,
             agenda_tasks,
+            agenda_events,
             events,
             trash_count,
             vault_lock_enabled: self.vault_lock_enabled,
@@ -1887,6 +1952,18 @@ fn apply_ui_snapshot(ui: &MainWindow, snap: UiSnapshot) {
         .collect();
     ui.set_agenda_tasks(ModelRc::new(VecModel::from(agenda_rows)));
 
+    let agenda_event_rows: Vec<AgendaEventItem> = snap
+        .agenda_events
+        .into_iter()
+        .map(|ev| AgendaEventItem {
+            id: ev.id,
+            title: SharedString::from(ev.title),
+            time: SharedString::from(ev.time),
+            category_color: ev.category_color,
+        })
+        .collect();
+    ui.set_agenda_events(ModelRc::new(VecModel::from(agenda_event_rows)));
+
     ui.set_trash_count(snap.trash_count);
     ui.set_vault_lock_enabled(snap.vault_lock_enabled);
     ui.set_vault_locked(snap.vault_locked);
@@ -1993,6 +2070,13 @@ fn apply_task_edit(ui: &MainWindow, snap: TaskEditSnapshot) {
     ui.set_task_edit_open(true);
 }
 
+fn apply_event_time_to_ui(ui: &MainWindow, time: &str) {
+    let (h, m) = calendar::parse_time_hm(time).unwrap_or((9, 0));
+    ui.set_event_edit_time(SharedString::from(format!("{h:02}:{m:02}")));
+    ui.set_event_edit_hour(h);
+    ui.set_event_edit_minute(m);
+}
+
 fn apply_event_edit(ui: &MainWindow, snap: EventEditSnapshot) {
     ui.set_event_edit_id(snap.id);
     ui.set_event_edit_title(SharedString::from(snap.title));
@@ -2000,7 +2084,8 @@ fn apply_event_edit(ui: &MainWindow, snap: EventEditSnapshot) {
     ui.set_event_edit_category_name(SharedString::from(snap.category_name));
     ui.set_event_edit_category_color(snap.category_color);
     ui.set_event_edit_date(SharedString::from(snap.event_date));
-    ui.set_event_edit_time(SharedString::from(snap.event_time));
+    ui.set_event_edit_date_label(SharedString::from(snap.event_date_label));
+    apply_event_time_to_ui(ui, &snap.event_time);
     ui.set_event_edit_lead_min(snap.remind_lead_min);
     ui.set_delete_event_confirm_open(false);
     ui.set_event_editor_open(true);
@@ -2036,6 +2121,7 @@ fn apply_event_ui(ui: &MainWindow, snap: EventUiSnapshot) {
     ui.set_events(ModelRc::new(VecModel::from(events)));
     ui.set_event_month_count(snap.month_event_count);
     ui.set_event_today_count(snap.today_event_count);
+    ui.set_event_is_today_selected(snap.is_today_selected);
 }
 
 fn apply_trash_snapshot(ui: &MainWindow, snap: TrashUiSnapshot) {
@@ -3343,8 +3429,8 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
         let toast_timer = toast_timer.clone();
         ui.on_insert_markdown_snippet(move |snippet| {
             let Some(ui) = ui_weak.upgrade() else { return };
-            let mut content = ui.get_editor_content().to_string();
-            content.push_str(&snippet);
+            let existing = ui.get_editor_content().to_string();
+            let content = append_markdown_snippet(&existing, &snippet);
             ui.set_editor_content(SharedString::from(&content));
             let title = ui.get_editor_title().to_string();
 
@@ -4289,6 +4375,20 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
     {
         let state = state.clone();
         let ui_weak = ui.as_weak();
+        ui.on_event_jump_today(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let now = android_bridge::get_local_date_time();
+            let snap = {
+                let mut s = state.borrow_mut();
+                s.jump_event_today((now.0, now.1, now.2));
+                s.build_ui_snapshot(ui.get_editor_category_id())
+            };
+            apply_ui_snapshot(&ui, snap);
+        });
+    }
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
         ui.on_open_new_event(move || {
             let Some(ui) = ui_weak.upgrade() else { return };
             let snap = state.borrow().build_event_edit_snapshot(None);
@@ -4350,7 +4450,7 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
                     Ok((_, reminder)) => {
                         let snap = s.build_ui_snapshot(ed_cat);
                         let toast = if reminder == Some(false) {
-                            s.make_toast(reminder_not_scheduled_msg(is_de), true, "")
+                            s.make_toast(event_reminder_not_scheduled_msg(is_de), true, "")
                         } else {
                             s.make_toast(
                                 if is_de {
@@ -4418,11 +4518,15 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
         });
     }
     {
+        let state = state.clone();
         let ui_weak = ui.as_weak();
         ui.on_event_adjust_date(move |delta| {
             let Some(ui) = ui_weak.upgrade() else { return };
             let shifted = shift_event_date(&ui.get_event_edit_date(), delta);
+            let is_de = state.borrow().is_de();
+            let label = format_event_date_label(&shifted, is_de);
             ui.set_event_edit_date(SharedString::from(shifted));
+            ui.set_event_edit_date_label(SharedString::from(label));
         });
     }
     {
@@ -4430,7 +4534,16 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
         ui.on_event_adjust_time(move |delta| {
             let Some(ui) = ui_weak.upgrade() else { return };
             let shifted = shift_event_time(&ui.get_event_edit_time(), delta);
-            ui.set_event_edit_time(SharedString::from(shifted));
+            apply_event_time_to_ui(&ui, &shifted);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_event_set_time(move |time_str| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            if calendar::parse_time_hm(&time_str).is_some() {
+                apply_event_time_to_ui(&ui, &time_str);
+            }
         });
     }
     {
@@ -6239,5 +6352,51 @@ mod tests {
         let open_stub = s.prepare_open_note(stub_id).unwrap();
         assert!(!open_stub.start_in_preview);
         assert!(open_stub.preview_blocks.is_empty());
+    }
+
+    #[test]
+    fn test_today_agenda_events_and_event_jump_today() {
+        let db = VaultDb::open_in_memory().unwrap();
+        let now = android_bridge::get_local_date_time();
+        let today = (now.0, now.1, now.2);
+        let today_ymd = format!("{:04}-{:02}-{:02}", today.0, today.1, today.2);
+        let other = calendar::add_days(today.0, today.1, today.2, 2);
+        let other_ymd = format!("{:04}-{:02}-{:02}", other.0, other.1, other.2);
+
+        db.add_event("Nachmittag", &today_ymd, "15:30", 1, -1)
+            .unwrap();
+        db.add_event("Morgenmeeting", &today_ymd, "09:00", 1, 10)
+            .unwrap();
+        db.add_event("Übermorgen", &other_ymd, "12:00", 1, -1)
+            .unwrap();
+
+        let mut s = AppState::new(Some(db));
+        s.settings.language_index = 1;
+        s.reload_all().unwrap();
+        s.jump_event_today(today);
+
+        let snap = s.build_ui_snapshot(1);
+        assert!(snap.events.is_today_selected);
+        assert_eq!(snap.agenda_events.len(), 2);
+        assert_eq!(snap.agenda_events[0].title, "Morgenmeeting");
+        assert_eq!(snap.agenda_events[0].time, "09:00");
+        assert_eq!(snap.agenda_events[1].title, "Nachmittag");
+
+        // Monatswechsel setzt is_today_selected zurück, jump_event_today stellt es her
+        s.move_event_month(1);
+        let moved = s.build_ui_snapshot(1);
+        assert!(!moved.events.is_today_selected);
+        s.jump_event_today(today);
+        assert!(s.build_ui_snapshot(1).events.is_today_selected);
+
+        // Event-Edit-Snapshot enthält lokalisiertes Datum
+        let edit = s.build_event_edit_snapshot(Some(s.events[0].id));
+        assert!(edit.event_date_label.contains('.'));
+        assert_ne!(edit.event_date_label, edit.event_date);
+
+        // Gesperrter Tresor blendet Agenda-Events aus
+        s.vault_locked = true;
+        let locked_snap = s.build_ui_snapshot(1);
+        assert!(locked_snap.agenda_events.is_empty());
     }
 }

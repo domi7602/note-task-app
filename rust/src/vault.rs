@@ -342,6 +342,50 @@ fn parse_numbered_line(trimmed: &str) -> Option<(usize, &str)> {
     Some((num, trimmed[dot + 2..].trim()))
 }
 
+fn is_horizontal_rule(trimmed: &str) -> bool {
+    let mut marker: Option<char> = None;
+    let mut count = 0usize;
+    for ch in trimmed.chars() {
+        if ch == ' ' || ch == '\t' {
+            continue;
+        }
+        if !matches!(ch, '-' | '*' | '_') {
+            return false;
+        }
+        match marker {
+            None => {
+                marker = Some(ch);
+                count = 1;
+            }
+            Some(m) if m == ch => count += 1,
+            Some(_) => return false,
+        }
+    }
+    count >= 3
+}
+
+/// Fügt ein Markdown-Snippet sauber an bestehenden Text an, ohne doppelte Leerzeilen
+/// oder fehlende Leerzeichen bei Inline-Snippets (z. B. `[[Notiztitel]]`).
+pub fn append_markdown_snippet(existing: &str, snippet: &str) -> String {
+    if snippet.is_empty() {
+        return existing.to_string();
+    }
+    if let Some(rest) = snippet.strip_prefix('\n') {
+        if existing.trim().is_empty() {
+            return rest.to_string();
+        }
+        if existing.ends_with('\n') {
+            return format!("{existing}{rest}");
+        }
+        return format!("{existing}\n{rest}");
+    }
+    if existing.is_empty() || existing.ends_with(char::is_whitespace) {
+        format!("{existing}{snippet}")
+    } else {
+        format!("{existing} {snippet}")
+    }
+}
+
 /// Parses Markdown note content into structured blocks for the editor preview mode,
 /// including `[[WikiLink]]` inline segments and interactive checkbox line indices.
 pub fn parse_markdown_blocks(content: &str) -> Vec<MarkdownBlock> {
@@ -437,6 +481,16 @@ pub fn parse_markdown_blocks(content: &str) -> Vec<MarkdownBlock> {
                 });
                 continue;
             }
+        }
+
+        // Horizontale Trennlinie (---, ***, ___) vor Listen prüfen
+        if is_horizontal_rule(trimmed) {
+            flush_paragraph(&mut blocks, &mut paragraph_lines);
+            blocks.push(MarkdownBlock {
+                kind: BlockKind::Divider,
+                segments: Vec::new(),
+            });
+            continue;
         }
 
         // Checkboxes (checked before bullets)
@@ -1171,5 +1225,23 @@ mod tests {
         let search = filter_tasks(&tasks, TaskFilter::All, 0, "2026-11-22");
         assert_eq!(search.len(), 1);
         assert_eq!(search[0].id, 1);
+    }
+
+    #[test]
+    fn test_markdown_divider_and_append_snippet() {
+        let blocks = parse_markdown_blocks("Oben\n---\n- Punkt\n***\n___\n- - -\nUnten");
+        assert_eq!(blocks.len(), 7);
+        assert_eq!(blocks[1].kind, BlockKind::Divider);
+        assert_eq!(blocks[3].kind, BlockKind::Divider);
+        assert_eq!(blocks[4].kind, BlockKind::Divider);
+        assert_eq!(blocks[5].kind, BlockKind::Divider);
+        assert_eq!(blocks[1].plain_text(), "");
+
+        assert_eq!(append_markdown_snippet("", "\n# "), "# ");
+        assert_eq!(append_markdown_snippet("Zeile\n", "\n- [ ] "), "Zeile\n- [ ] ");
+        assert_eq!(append_markdown_snippet("Zeile", "\n- "), "Zeile\n- ");
+        assert_eq!(append_markdown_snippet("Text", "[[Link]]"), "Text [[Link]]");
+        assert_eq!(append_markdown_snippet("Text ", "[[Link]]"), "Text [[Link]]");
+        assert_eq!(append_markdown_snippet("", "[[Link]]"), "[[Link]]");
     }
 }
