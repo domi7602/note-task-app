@@ -28,6 +28,11 @@ public class ReminderReceiver extends BroadcastReceiver {
     public static final String CHANNEL_ID = "vaultnotes_reminders";
     public static final String ALARM_CHANNEL_ID = "vaultnotes_alarms_v2";
 
+    public static final int REMINDER_KIND_TASK = 0;
+    public static final int REMINDER_KIND_EVENT = 1;
+
+    public static final String EXTRA_REMINDER_KIND = "reminder_kind";
+    public static final String EXTRA_EVENT_ID = "event_id";
     public static final String EXTRA_TASK_ID = "task_id";
     public static final String EXTRA_TITLE = "title";
     public static final String EXTRA_LEAD_MIN = "lead_min";
@@ -45,8 +50,10 @@ public class ReminderReceiver extends BroadcastReceiver {
     public static final int KIND_ALARM_NOTIF = 4;
     public static final int KIND_ALARM_STOP = 5;
     public static final int KIND_ALARM_SNOOZE = 6;
+    public static final int KIND_EVENT_TRIGGER = 7;
 
     private static final String PREFS_NAME = "vaultnotes_alarm_state";
+    private static final String EVENT_MIRROR_PREFIX = "event:";
     private static final String KEY_ACTIVE_ALARM_TASK_ID = "active_alarm_task_id";
     private static final String KEY_ACTIVE_ALARM_IDS = "active_alarm_ids";
     private static final String KEY_SCHEDULED_ALARMS = "scheduled_alarms";
@@ -58,6 +65,18 @@ public class ReminderReceiver extends BroadcastReceiver {
         long nonNeg = taskId >= 0 ? taskId : -taskId;
         int low = (int) ((nonNeg ^ (nonNeg >>> 28)) & 0x0FFFFFFFL);
         return ((kind & 0x7) << 28) | low;
+    }
+
+    /** Eigener negativer ID-Raum, damit Events niemals mit Task-IDs kollidieren. */
+    public static int eventScopedId(int kind, long eventId) {
+        int scoped = scopedId(kind, eventId);
+        return scoped == 0 ? -1 : -scoped;
+    }
+
+    private static String scheduledMirrorKey(int reminderKind, long id) {
+        return reminderKind == REMINDER_KIND_EVENT
+                ? EVENT_MIRROR_PREFIX + id
+                : String.valueOf(id);
     }
 
     private static Context storageContext(Context context) {
@@ -242,12 +261,83 @@ public class ReminderReceiver extends BroadcastReceiver {
             long triggerMillis,
             long eventMillis
     ) {
+        saveScheduledReminder(
+                context,
+                REMINDER_KIND_TASK,
+                taskId,
+                title,
+                year,
+                month,
+                day,
+                hour,
+                minute,
+                leadMinutes,
+                isDe,
+                isAlarm,
+                hasWallClock,
+                triggerMillis,
+                eventMillis
+        );
+    }
+
+    public static void saveScheduledEvent(
+            Context context,
+            long eventId,
+            String title,
+            int year,
+            int month,
+            int day,
+            int hour,
+            int minute,
+            int leadMinutes,
+            boolean isDe,
+            long triggerMillis,
+            long eventMillis
+    ) {
+        saveScheduledReminder(
+                context,
+                REMINDER_KIND_EVENT,
+                eventId,
+                title,
+                year,
+                month,
+                day,
+                hour,
+                minute,
+                leadMinutes,
+                isDe,
+                false,
+                true,
+                triggerMillis,
+                eventMillis
+        );
+    }
+
+    private static void saveScheduledReminder(
+            Context context,
+            int reminderKind,
+            long id,
+            String title,
+            int year,
+            int month,
+            int day,
+            int hour,
+            int minute,
+            int leadMinutes,
+            boolean isDe,
+            boolean isAlarm,
+            boolean hasWallClock,
+            long triggerMillis,
+            long eventMillis
+    ) {
+        if (id < 0) return;
         synchronized (STATE_LOCK) {
             SharedPreferences prefs = statePrefs(context);
             JSONObject map = readScheduledMapLocked(prefs);
             try {
                 JSONObject entry = new JSONObject();
-                entry.put("taskId", taskId);
+                entry.put("reminderKind", reminderKind);
+                entry.put(reminderKind == REMINDER_KIND_EVENT ? "eventId" : "taskId", id);
                 entry.put("title", title != null ? title : "VaultNotes");
                 entry.put("year", year);
                 entry.put("month", month);
@@ -256,23 +346,33 @@ public class ReminderReceiver extends BroadcastReceiver {
                 entry.put("minute", minute);
                 entry.put("leadMinutes", leadMinutes);
                 entry.put("isDe", isDe);
-                entry.put("isAlarm", isAlarm);
+                entry.put("isAlarm", reminderKind == REMINDER_KIND_TASK && isAlarm);
                 entry.put("hasWallClock", hasWallClock);
                 entry.put("triggerMillis", triggerMillis);
                 entry.put("eventMillis", eventMillis);
-                map.put(String.valueOf(taskId), entry);
+                map.put(scheduledMirrorKey(reminderKind, id), entry);
                 prefs.edit().putString(KEY_SCHEDULED_ALARMS, map.toString()).apply();
             } catch (Exception e) {
-                Log.e("VaultNotes", "Failed to persist scheduled alarm mirror for task " + taskId, e);
+                Log.e("VaultNotes", "Failed to persist scheduled reminder mirror kind="
+                        + reminderKind + " id=" + id, e);
             }
         }
     }
 
     public static void removeScheduledAlarm(Context context, long taskId) {
+        removeScheduledReminder(context, REMINDER_KIND_TASK, taskId);
+    }
+
+    public static void removeScheduledEvent(Context context, long eventId) {
+        removeScheduledReminder(context, REMINDER_KIND_EVENT, eventId);
+    }
+
+    private static void removeScheduledReminder(Context context, int reminderKind, long id) {
+        if (id < 0) return;
         synchronized (STATE_LOCK) {
             SharedPreferences prefs = statePrefs(context);
             JSONObject map = readScheduledMapLocked(prefs);
-            String key = String.valueOf(taskId);
+            String key = scheduledMirrorKey(reminderKind, id);
             if (map.has(key)) {
                 map.remove(key);
                 prefs.edit().putString(KEY_SCHEDULED_ALARMS, map.toString()).apply();
@@ -302,15 +402,33 @@ public class ReminderReceiver extends BroadcastReceiver {
                 purgedCount++;
                 continue;
             }
-            long taskId = entry.optLong("taskId", -1L);
-            if (taskId < 0) {
+            int storedKind = entry.optInt("reminderKind", REMINDER_KIND_TASK);
+            int reminderKind = key.startsWith(EVENT_MIRROR_PREFIX) || storedKind == REMINDER_KIND_EVENT
+                    ? REMINDER_KIND_EVENT
+                    : REMINDER_KIND_TASK;
+            long reminderId = entry.optLong(
+                    reminderKind == REMINDER_KIND_EVENT ? "eventId" : "taskId",
+                    -1L
+            );
+            if (reminderId < 0) {
+                // Altbestand: Task-Spiegel nutzen weiterhin die reine ID als Schlüssel.
+                try {
+                    String rawId = reminderKind == REMINDER_KIND_EVENT
+                            ? key.substring(EVENT_MIRROR_PREFIX.length())
+                            : key;
+                    reminderId = Long.parseLong(rawId);
+                } catch (Exception ignored) {
+                }
+            }
+            if (reminderId < 0) {
                 purgedCount++;
                 continue;
             }
             String title = entry.optString("title", "VaultNotes");
             int leadMinutes = Math.max(0, entry.optInt("leadMinutes", 0));
             boolean isDe = entry.optBoolean("isDe", true);
-            boolean isAlarm = entry.optBoolean("isAlarm", false);
+            boolean isAlarm = reminderKind == REMINDER_KIND_TASK
+                    && entry.optBoolean("isAlarm", false);
             boolean hasWallClock = entry.optBoolean("hasWallClock", false);
 
             long triggerMillis;
@@ -353,20 +471,32 @@ public class ReminderReceiver extends BroadcastReceiver {
                 }
             }
 
-            boolean ok = MainActivity.scheduleTrigger(
-                    context,
-                    triggerMillis,
-                    taskId,
-                    title,
-                    leadMinutes,
-                    isDe,
-                    isAlarm
-            );
+            boolean ok;
+            if (reminderKind == REMINDER_KIND_EVENT) {
+                ok = MainActivity.scheduleEventTrigger(
+                        context,
+                        triggerMillis,
+                        reminderId,
+                        title,
+                        leadMinutes,
+                        isDe
+                );
+            } else {
+                ok = MainActivity.scheduleTrigger(
+                        context,
+                        triggerMillis,
+                        reminderId,
+                        title,
+                        leadMinutes,
+                        isDe,
+                        isAlarm
+                );
+            }
             if (ok) {
                 try {
                     entry.put("triggerMillis", triggerMillis);
                     entry.put("eventMillis", eventMillis);
-                    updated.put(String.valueOf(taskId), entry);
+                    updated.put(scheduledMirrorKey(reminderKind, reminderId), entry);
                     rescheduledCount++;
                 } catch (Exception ignored) {
                 }
@@ -467,6 +597,23 @@ public class ReminderReceiver extends BroadcastReceiver {
             return;
         }
 
+        int reminderKind = intent != null
+                ? intent.getIntExtra(EXTRA_REMINDER_KIND, REMINDER_KIND_TASK)
+                : REMINDER_KIND_TASK;
+        if (reminderKind == REMINDER_KIND_EVENT) {
+            long eventId = intent != null ? intent.getLongExtra(EXTRA_EVENT_ID, -1L) : -1L;
+            if (eventId < 0) return;
+            String eventTitleRaw = intent.getStringExtra(EXTRA_TITLE);
+            String eventTitle = (eventTitleRaw == null || eventTitleRaw.trim().isEmpty())
+                    ? "VaultNotes"
+                    : eventTitleRaw;
+            int eventLeadMin = Math.max(0, intent.getIntExtra(EXTRA_LEAD_MIN, 0));
+            boolean eventIsDe = intent.getBooleanExtra(EXTRA_IS_DE, true);
+            removeScheduledEvent(context, eventId);
+            postEventReminder(context, eventId, eventTitle, eventLeadMin, eventIsDe);
+            return;
+        }
+
         long taskId = intent != null ? intent.getLongExtra(EXTRA_TASK_ID, 0L) : 0L;
         String titleRaw = intent != null ? intent.getStringExtra(EXTRA_TITLE) : null;
         String title = (titleRaw == null || titleRaw.trim().isEmpty()) ? "VaultNotes" : titleRaw;
@@ -555,6 +702,63 @@ public class ReminderReceiver extends BroadcastReceiver {
         if (nm != null) {
             nm.notify(reminderId, notification);
             Log.i("VaultNotes", "Posted reminder notification id=" + reminderId + " task=" + taskId);
+        }
+    }
+
+    private void postEventReminder(Context context, long eventId, String title, int leadMin, boolean isDe) {
+        ensureChannel(context);
+
+        String header;
+        String body;
+        if (isDe) {
+            if (leadMin > 0) {
+                header = "Termin · In " + leadMin + " Min.";
+                body = "In " + leadMin + " Min.: " + title;
+            } else {
+                header = "Termin jetzt";
+                body = title;
+            }
+        } else {
+            if (leadMin > 0) {
+                header = "Appointment · In " + leadMin + " min";
+                body = "In " + leadMin + " min: " + title;
+            } else {
+                header = "Appointment now";
+                body = title;
+            }
+        }
+
+        int reminderId = eventScopedId(KIND_REMINDER_NOTIF, eventId);
+        Intent launchIntent = new Intent(context, MainActivity.class);
+        launchIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        launchIntent.setData(Uri.parse("vaultnotes://event/" + eventId));
+        launchIntent.putExtra(EXTRA_REMINDER_KIND, REMINDER_KIND_EVENT);
+        launchIntent.putExtra(EXTRA_EVENT_ID, eventId);
+        PendingIntent contentIntent = PendingIntent.getActivity(
+                context,
+                reminderId,
+                launchIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+
+        Notification publicVersion = buildPublicVersionNotification(context, CHANNEL_ID, isDe, false);
+        Notification notification = new Notification.Builder(context, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_stat_vaultnotes)
+                .setColor(BRAND_COLOR)
+                .setContentTitle(header)
+                .setContentText(body)
+                .setStyle(new Notification.BigTextStyle().bigText(body))
+                .setCategory(Notification.CATEGORY_REMINDER)
+                .setVisibility(Notification.VISIBILITY_PRIVATE)
+                .setPublicVersion(publicVersion)
+                .setContentIntent(contentIntent)
+                .setAutoCancel(true)
+                .build();
+
+        NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm != null) {
+            nm.notify(reminderId, notification);
+            Log.i("VaultNotes", "Posted event reminder notification id=" + reminderId + " event=" + eventId);
         }
     }
 

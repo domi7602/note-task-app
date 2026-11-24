@@ -265,6 +265,39 @@ fn default_remind_off() -> i32 {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct EventItem {
+    pub id: i64,
+    pub title: String,
+    pub category_id: i64,
+    pub event_date: String,
+    pub event_time: String,
+    #[serde(default = "default_remind_off")]
+    pub remind_lead_min: i32,
+    #[serde(default)]
+    pub deleted_ts: i64,
+    #[serde(default)]
+    pub created_ts: i64,
+    #[serde(default)]
+    pub updated_ts: i64,
+}
+
+impl Default for EventItem {
+    fn default() -> Self {
+        Self {
+            id: 0,
+            title: String::new(),
+            category_id: 1,
+            event_date: String::new(),
+            event_time: String::new(),
+            remind_lead_min: -1,
+            deleted_ts: 0,
+            created_ts: 0,
+            updated_ts: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AppSettings {
     pub dark_mode: bool,
     pub accent_index: i32,
@@ -293,13 +326,32 @@ pub enum TextSegment {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum BlockKind {
-    Heading { level: u8, text: String },
-    Paragraph { text: String },
-    Bullet { text: String },
-    Numbered { number: usize, text: String },
-    Checkbox { line_idx: usize, checked: bool, text: String },
-    Quote { text: String },
-    Code { language: String, code: String },
+    Heading {
+        level: u8,
+        text: String,
+    },
+    Paragraph {
+        text: String,
+    },
+    Bullet {
+        text: String,
+    },
+    Numbered {
+        number: usize,
+        text: String,
+    },
+    Checkbox {
+        line_idx: usize,
+        checked: bool,
+        text: String,
+    },
+    Quote {
+        text: String,
+    },
+    Code {
+        language: String,
+        code: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -361,6 +413,8 @@ pub struct VaultBackup {
     pub categories: Vec<Category>,
     pub notes: Vec<Note>,
     pub tasks: Vec<TaskItem>,
+    #[serde(default)]
+    pub events: Vec<EventItem>,
     pub settings: AppSettings,
 }
 
@@ -369,14 +423,12 @@ pub struct ImportSummary {
     pub categories: usize,
     pub notes: usize,
     pub tasks: usize,
+    pub events: usize,
 }
 
 pub fn parse_hex_color(hex: &str) -> (u8, u8, u8) {
     let trimmed = hex.trim().trim_start_matches('#');
-    if trimmed.is_ascii()
-        && trimmed.len() == 6
-        && trimmed.bytes().all(|b| b.is_ascii_hexdigit())
-    {
+    if trimmed.is_ascii() && trimmed.len() == 6 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
         if let (Ok(r), Ok(g), Ok(b)) = (
             u8::from_str_radix(&trimmed[0..2], 16),
             u8::from_str_radix(&trimmed[2..4], 16),
@@ -423,7 +475,10 @@ mod tests {
         assert_eq!(TaskRecurrence::from_i32(99), TaskRecurrence::None);
         assert_eq!(TaskRecurrence::from_db_str("unknown"), TaskRecurrence::None);
         assert_eq!(recurrence_badge(TaskRecurrence::None, 0, true), "");
-        assert_eq!(recurrence_badge(TaskRecurrence::Weekly, 0, true), "Wöchentlich");
+        assert_eq!(
+            recurrence_badge(TaskRecurrence::Weekly, 0, true),
+            "Wöchentlich"
+        );
         assert_eq!(recurrence_badge(TaskRecurrence::Weekly, 0, false), "Weekly");
         assert_eq!(
             recurrence_badge(TaskRecurrence::Days, 0b001_1111, true),

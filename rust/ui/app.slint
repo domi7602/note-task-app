@@ -65,6 +65,23 @@ export struct CalendarDayItem {
     is-selected: bool,
 }
 
+export struct EventDayItem {
+    day: int,
+    in-month: bool,
+    is-today: bool,
+    is-selected: bool,
+    event-count: int,
+}
+
+export struct EventItemData {
+    id: int,
+    title: string,
+    time: string,
+    category-name: string,
+    category-color: color,
+    reminder-label: string,
+}
+
 export struct LinkedNoteItem {
     title: string,
     exists: bool,
@@ -83,6 +100,7 @@ export struct MarkdownBlockData {
 export struct TrashItemData {
     id: int,
     is-note: bool,
+    is-event: bool,
     title: string,
     subtitle: string,
     category-color: color,
@@ -911,6 +929,145 @@ component DayChip inherits Rectangle {
     }
 }
 
+component EventCard inherits Rectangle {
+    in property <EventItemData> event;
+    callback clicked();
+
+    border-radius: Theme.radius-card;
+    background: ta.pressed ? Theme.surface-alt : Theme.surface;
+    border-width: 1px;
+    border-color: Theme.border-subtle;
+    clip: true;
+    accessible-role: button;
+    accessible-label: event.time + ", " + event.title + ", " + event.category-name;
+    accessible-action-default => { root.clicked(); }
+
+    HorizontalLayout {
+        width: 100%;
+        padding: 13px;
+        spacing: 12px;
+
+        VerticalLayout {
+            width: 58px;
+            alignment: center;
+            spacing: 2px;
+
+            VectorIcon {
+                kind: "clock";
+                icon-size: 16px;
+                icon-color: Theme.accent-text;
+                x: (parent.width - self.width) / 2;
+            }
+
+            Text {
+                text: event.time;
+                color: Theme.accent-text;
+                font-size: Theme.fs-small;
+                font-weight: 800;
+                horizontal-alignment: center;
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            spacing: 4px;
+
+            Text {
+                text: event.title;
+                color: Theme.text-primary;
+                font-size: Theme.fs-heading;
+                font-weight: 700;
+                overflow: elide;
+            }
+
+            HorizontalLayout {
+                spacing: 7px;
+
+                Rectangle {
+                    width: 7px;
+                    height: 7px;
+                    border-radius: 3.5px;
+                    background: event.category-color;
+                    y: (parent.height - self.height) / 2;
+                }
+
+                Text {
+                    text: event.category-name;
+                    color: Theme.text-muted;
+                    font-size: Theme.fs-caption;
+                    overflow: elide;
+                }
+
+                if event.reminder-label != "": Text {
+                    text: event.reminder-label;
+                    color: Theme.text-secondary;
+                    font-size: Theme.fs-caption;
+                    overflow: elide;
+                }
+            }
+        }
+
+        VectorIcon {
+            kind: "chevron-right";
+            icon-size: 16px;
+            icon-color: Theme.text-muted;
+            y: (parent.height - self.height) / 2;
+        }
+    }
+
+    ta := TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => { root.clicked(); }
+    }
+}
+
+component EventDayCell inherits Rectangle {
+    in property <EventDayItem> day;
+    callback clicked(int);
+
+    horizontal-stretch: 1;
+    min-width: 0px;
+    height: 42px;
+    background: day.is-selected ? Theme.accent-soft : (ta.pressed ? Theme.surface-alt : transparent);
+    border-radius: 12px;
+    border-width: day.is-today && !day.is-selected ? 1px : 0px;
+    border-color: Theme.accent.with-alpha(0.65);
+    opacity: day.in-month ? 1.0 : 0.35;
+    accessible-role: button;
+    accessible-label: day.day > 0 ? ("" + day.day) : "";
+    accessible-enabled: day.in-month;
+    accessible-action-default => { if (day.in-month) { root.clicked(day.day); } }
+
+    VerticalLayout {
+        alignment: center;
+        spacing: 1px;
+
+        Text {
+            text: day.day > 0 ? day.day : "";
+            color: day.is-selected ? Theme.accent-text : (day.is-today ? Theme.accent-text : Theme.text-secondary);
+            font-size: Theme.fs-small;
+            font-weight: day.is-selected || day.is-today ? 800 : 600;
+            horizontal-alignment: center;
+        }
+
+        Rectangle {
+            width: day.event-count > 0 ? 5px : 0px;
+            height: day.event-count > 0 ? 5px : 0px;
+            border-radius: 2.5px;
+            background: Theme.accent;
+            x: (parent.width - self.width) / 2;
+        }
+    }
+
+    ta := TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => { if (day.in-month) { root.clicked(day.day); } }
+    }
+}
+
 export component MainWindow inherits Window {
     title: "VaultNotes";
     background: Theme.bg;
@@ -921,7 +1078,7 @@ export component MainWindow inherits Window {
     in property <length> inset-ime: 0px;
 
     // Navigation & Global state
-    in-out property <int> active-tab: 0; // 0 = Notes, 1 = Tasks, 2 = Settings
+    in-out property <int> active-tab: 0; // 0 = Notes, 1 = Tasks, 2 = Events, 3 = Settings
     in-out property <bool> editor-open: false;
     in-out property <string> vault-name: "My Vault";
     in-out property <string> vault-name-draft: "My Vault";
@@ -1029,6 +1186,25 @@ export component MainWindow inherits Window {
     in-out property <int> task-edit-lead-min: -1;
     in-out property <bool> task-edit-is-alarm: false;
 
+    // Event planner state
+    in property <string> event-month-label: "";
+    in property <[EventDayItem]> event-days: [];
+    in property <string> event-selected-date-label: "";
+    in property <[EventItemData]> events: [];
+    in property <int> event-month-count: 0;
+    in property <int> event-today-count: 0;
+
+    // Event editor state
+    in-out property <bool> event-editor-open: false;
+    in-out property <int> event-edit-id: -1;
+    in-out property <string> event-edit-title: "";
+    in-out property <int> event-edit-category-id: 1;
+    in-out property <string> event-edit-category-name: "General";
+    in-out property <color> event-edit-category-color: Theme.accent;
+    in-out property <string> event-edit-date: "";
+    in-out property <string> event-edit-time: "09:00";
+    in-out property <int> event-edit-lead-min: -1;
+
     // Calendar & Reminder Picker state
     in-out property <bool> cal-picker-open: false;
     in-out property <string> cal-month-label: "";
@@ -1062,6 +1238,7 @@ export component MainWindow inherits Window {
     property <bool> delete-task-confirm-open: false;
     property <int> delete-task-confirm-id: -1;
     property <string> delete-task-confirm-title: "";
+    in-out property <bool> delete-event-confirm-open: false;
     property <bool> confirm-delete-cat-open: false;
     property <int> pending-delete-cat-id: -1;
     property <string> pending-delete-cat-name: "";
@@ -1108,6 +1285,20 @@ export component MainWindow inherits Window {
     callback open-task-edit-calendar();
     callback clear-task-edit-due();
 
+    // Callbacks: Events
+    callback event-prev-month();
+    callback event-next-month();
+    callback event-select-day(int);
+    callback open-new-event();
+    callback open-event(int);
+    callback close-event();
+    callback save-event();
+    callback delete-event();
+    callback event-adjust-date(int);
+    callback event-adjust-time(int);
+    callback event-select-category(int);
+    callback event-set-lead(int);
+
     // Callbacks: Calendar & Reminder Picker
     callback open-calendar-picker();
     callback cal-prev-month();
@@ -1136,8 +1327,8 @@ export component MainWindow inherits Window {
     // Callbacks: Trash
     callback open-trash();
     callback close-trash();
-    callback restore-trash-item(bool, int);
-    callback purge-trash-item(bool, int);
+    callback restore-trash-item(int, int);
+    callback purge-trash-item(int, int);
     callback empty-trash();
 
     // Callbacks: Vault Lock, Backup & Android Permissions
@@ -2448,9 +2639,204 @@ export component MainWindow inherits Window {
                 }
 
                 // ============================================================
-                // TAB 2: SETTINGS
+                // TAB 2: EVENTS
                 // ============================================================
-                if !editor-open && active-tab == 2: settings-flick := Flickable {
+                if !editor-open && !event-editor-open && active-tab == 2: event-flick := Flickable {
+                    width: 100%;
+                    height: 100%;
+                    interactive: true;
+                    viewport-width: self.width;
+                    viewport-height: event-col.preferred-height;
+
+                    event-col := VerticalLayout {
+                        width: parent.width;
+                        padding: 16px;
+                        spacing: 14px;
+                        padding-bottom: 28px;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+
+                            VerticalLayout {
+                                spacing: 2px;
+
+                                Text {
+                                    text: is-de ? "Termine" : "Events";
+                                    color: Theme.text-primary;
+                                    font-size: Theme.fs-title;
+                                    font-weight: 800;
+                                }
+
+                                Text {
+                                    text: is-de
+                                        ? (event-month-count == 1 ? "1 Termin in diesem Monat" : event-month-count + " Termine in diesem Monat")
+                                        : (event-month-count == 1 ? "1 event this month" : event-month-count + " events this month");
+                                    color: Theme.text-muted;
+                                    font-size: Theme.fs-small;
+                                }
+                            }
+
+                            if event-today-count > 0: Rectangle {
+                                width: 66px;
+                                height: 30px;
+                                border-radius: 15px;
+                                background: Theme.accent-soft;
+                                border-width: 1px;
+                                border-color: Theme.accent.with-alpha(0.35);
+
+                                Text {
+                                    text: is-de ? ("Heute " + event-today-count) : ("Today " + event-today-count);
+                                    color: Theme.accent-text;
+                                    font-size: Theme.fs-caption;
+                                    font-weight: 800;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            width: 100%;
+                            border-radius: Theme.radius-card;
+                            background: Theme.surface;
+                            border-width: 1px;
+                            border-color: Theme.border-subtle;
+                            clip: true;
+
+                            VerticalLayout {
+                                width: 100%;
+                                padding: 12px;
+                                spacing: 10px;
+
+                                HorizontalLayout {
+                                    alignment: space-between;
+
+                                    IconActionButton {
+                                        icon-kind: "chevron-left";
+                                        a11y-label: is-de ? "Vorheriger Monat" : "Previous month";
+                                        clicked => { root.event-prev-month(); }
+                                    }
+
+                                    Text {
+                                        text: event-month-label;
+                                        color: Theme.text-primary;
+                                        font-size: Theme.fs-heading;
+                                        font-weight: 800;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+
+                                    IconActionButton {
+                                        icon-kind: "chevron-right";
+                                        a11y-label: is-de ? "Nächster Monat" : "Next month";
+                                        clicked => { root.event-next-month(); }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    for label in (is-de ? ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"] : ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]): Text {
+                                        text: label;
+                                        color: Theme.text-muted;
+                                        font-size: Theme.fs-caption;
+                                        font-weight: 700;
+                                        horizontal-alignment: center;
+                                        horizontal-stretch: 1;
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    spacing: 3px;
+                                    for row-idx in 6: HorizontalLayout {
+                                        spacing: 3px;
+                                        for col-idx in 7: EventDayCell {
+                                            horizontal-stretch: 1;
+                                            day: event-days[row-idx * 7 + col-idx];
+                                            clicked(day) => { root.event-select-day(day); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            alignment: space-between;
+
+                            VerticalLayout {
+                                spacing: 2px;
+
+                                Text {
+                                    text: event-selected-date-label;
+                                    color: Theme.text-primary;
+                                    font-size: Theme.fs-heading;
+                                    font-weight: 800;
+                                }
+
+                                Text {
+                                    text: events.length == 1
+                                        ? (is-de ? "1 Termin" : "1 event")
+                                        : (is-de ? (events.length + " Termine") : (events.length + " events"));
+                                    color: Theme.text-muted;
+                                    font-size: Theme.fs-caption;
+                                }
+                            }
+
+                            ActionPill {
+                                label: is-de ? "+ Termin" : "+ Event";
+                                primary: true;
+                                clicked => { root.open-new-event(); }
+                            }
+                        }
+
+                        if events.length == 0: Rectangle {
+                            width: 100%;
+                            min-height: 120px;
+                            border-radius: Theme.radius-card;
+                            background: Theme.surface;
+                            border-width: 1px;
+                            border-color: Theme.border-subtle;
+
+                            VerticalLayout {
+                                alignment: center;
+                                padding: 18px;
+                                spacing: 7px;
+
+                                VectorIcon {
+                                    kind: "calendar";
+                                    icon-size: 28px;
+                                    icon-color: Theme.text-muted;
+                                    x: (parent.width - self.width) / 2;
+                                }
+
+                                Text {
+                                    text: is-de ? "Keine Termine an diesem Tag" : "No events on this day";
+                                    color: Theme.text-secondary;
+                                    font-size: Theme.fs-heading;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                }
+
+                                Text {
+                                    text: is-de ? "Wähle einen Tag im Kalender oder leg direkt einen Termin an." : "Pick a day in the calendar or create an event now.";
+                                    color: Theme.text-muted;
+                                    font-size: Theme.fs-small;
+                                    horizontal-alignment: center;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+
+                        for event in events: EventCard {
+                            event: event;
+                            clicked => { root.open-event(event.id); }
+                        }
+                    }
+                }
+
+                // ============================================================
+                // TAB 3: SETTINGS
+                // ============================================================
+                if !editor-open && active-tab == 3: settings-flick := Flickable {
                     width: 100%;
                     height: 100%;
                     interactive: true;
@@ -2797,8 +3183,8 @@ export component MainWindow inherits Window {
 
                                 Text {
                                     text: is-de
-                                        ? "Schützt Notizen & Aufgaben lokal per Passwort-Verschlüsselung."
-                                        : "Protects notes & tasks locally with passphrase encryption.";
+                                        ? "Schützt Notizen, Aufgaben & Termine lokal per Passwort-Verschlüsselung."
+                                        : "Protects notes, tasks & events locally with passphrase encryption.";
                                     color: Theme.text-secondary;
                                     font-size: Theme.fs-small;
                                     wrap: word-wrap;
@@ -3245,13 +3631,13 @@ export component MainWindow inherits Window {
             // ============================================================
             // BOTTOM NAVIGATION BAR (HIDDEN WHEN EDITOR OR IME IS OPEN)
             // ============================================================
-            if !editor-open && inset-ime <= 48px: Rectangle {
+            if !editor-open && !event-editor-open && inset-ime <= 48px: Rectangle {
                 width: 100%;
                 height: 72px;
                 background: Theme.nav-bg;
 
                 accessible-role: tab-list;
-                accessible-item-count: 3;
+                accessible-item-count: 4;
 
                 // Subtle top divider
                 Rectangle {
@@ -3265,7 +3651,7 @@ export component MainWindow inherits Window {
                 NavTabButton {
                     x: 0px;
                     y: 1px;
-                    width: parent.width / 3;
+                    width: parent.width / 4;
                     height: parent.height - 1px;
                     icon-text: "◈";
                     icon-kind: 0;
@@ -3280,9 +3666,9 @@ export component MainWindow inherits Window {
                 }
 
                 NavTabButton {
-                    x: parent.width / 3;
+                    x: parent.width / 4;
                     y: 1px;
-                    width: parent.width / 3;
+                    width: parent.width / 4;
                     height: parent.height - 1px;
                     icon-text: "✓";
                     icon-kind: 1;
@@ -3298,19 +3684,37 @@ export component MainWindow inherits Window {
                 }
 
                 NavTabButton {
-                    x: (parent.width * 2) / 3;
+                    x: (parent.width * 2) / 4;
                     y: 1px;
-                    width: parent.width / 3;
+                    width: parent.width / 4;
                     height: parent.height - 1px;
-                    icon-text: "✦";
-                    icon-kind: 2;
-                    label: is-de ? "Einstellungen" : "Settings";
+                    icon-text: "▦";
+                    icon-kind: 3;
+                    label: is-de ? "Termine" : "Events";
+                    badge-count: event-today-count;
                     active: active-tab == 2;
                     clicked => {
                         root-focus.focus();
                         root.task-cat-filter-open = false;
                         root.task-options-open = false;
                         root.active-tab = 2;
+                    }
+                }
+
+                NavTabButton {
+                    x: (parent.width * 3) / 4;
+                    y: 1px;
+                    width: parent.width / 4;
+                    height: parent.height - 1px;
+                    icon-text: "✦";
+                    icon-kind: 2;
+                    label: is-de ? "Einstellungen" : "Settings";
+                    active: active-tab == 3;
+                    clicked => {
+                        root-focus.focus();
+                        root.task-cat-filter-open = false;
+                        root.task-options-open = false;
+                        root.active-tab = 3;
                     }
                 }
             }
@@ -3793,7 +4197,7 @@ export component MainWindow inherits Window {
                                         horizontal-alignment: center;
                                     }
                                     Text {
-                                        text: is-de ? "Gelöschte Notizen & Aufgaben erscheinen hier." : "Deleted notes & tasks appear here.";
+                                        text: is-de ? "Gelöschte Notizen, Aufgaben & Termine erscheinen hier." : "Deleted notes, tasks & events appear here.";
                                         color: Theme.text-muted;
                                         font-size: Theme.fs-small;
                                         horizontal-alignment: center;
@@ -3827,7 +4231,7 @@ export component MainWindow inherits Window {
                                             spacing: 3px;
 
                                             Text {
-                                                text: (item.is-note ? "◆ " : "✓ ") + item.title;
+                                                text: (item.is-note ? "◆ " : (item.is-event ? "▦ " : "✓ ")) + item.title;
                                                 color: Theme.text-primary;
                                                 font-size: Theme.fs-body;
                                                 font-weight: 700;
@@ -3847,14 +4251,14 @@ export component MainWindow inherits Window {
                                             icon-kind: "undo";
                                             primary: true;
                                             a11y-label: (is-de ? "Wiederherstellen: " : "Restore: ") + item.title;
-                                            clicked => { root.restore-trash-item(item.is-note, item.id); }
+                                            clicked => { root.restore-trash-item(item.is-event ? 2 : (item.is-note ? 0 : 1), item.id); }
                                         }
 
                                         IconActionButton {
                                             icon-kind: "close";
                                             danger: true;
                                             a11y-label: (is-de ? "Endgültig löschen: " : "Delete permanently: ") + item.title;
-                                            clicked => { root.purge-trash-item(item.is-note, item.id); }
+                                            clicked => { root.purge-trash-item(item.is-event ? 2 : (item.is-note ? 0 : 1), item.id); }
                                         }
                                     }
                                 }
@@ -3991,6 +4395,280 @@ export component MainWindow inherits Window {
                     }
                 }
             }
+        }
+
+        // ============================================================
+        // EVENT EDITOR MODAL OVERLAY
+        // ============================================================
+        if event-editor-open: Rectangle {
+            width: 100%;
+            height: 100%;
+            background: #000000A6;
+
+            TouchArea {
+                clicked => {
+                    root.event-editor-open = false;
+                    root.close-event();
+                }
+            }
+
+            event-edit-flick := Flickable {
+                x: 16px;
+                y: max(16px, inset-top + 8px);
+                width: parent.width - 32px;
+                height: parent.height - max(16px, inset-top + 8px) - max(16px, max(inset-bottom, inset-ime) + 8px);
+                interactive: true;
+                viewport-width: self.width;
+                viewport-height: max(self.height, event-edit-card.preferred-height);
+
+                event-edit-card := Rectangle {
+                    y: max(0px, (event-edit-flick.height - self.height) / 2);
+                    width: parent.width;
+                    border-radius: 20px;
+                    background: Theme.surface;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    clip: true;
+
+                    TouchArea { /* absorb taps */ }
+
+                    VerticalLayout {
+                        padding: 16px;
+                        spacing: 13px;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+
+                            Text {
+                                text: event-edit-id >= 0
+                                    ? (is-de ? "Termin bearbeiten" : "Edit Event")
+                                    : (is-de ? "Neuer Termin" : "New Event");
+                                color: Theme.text-primary;
+                                font-size: Theme.fs-heading;
+                                font-weight: 800;
+                            }
+
+                            IconActionButton {
+                                icon-kind: "close";
+                                a11y-label: is-de ? "Schließen" : "Close";
+                                surface-bg: Theme.surface-alt;
+                                clicked => {
+                                    root.event-editor-open = false;
+                                    root.close-event();
+                                }
+                            }
+                        }
+
+                        StyledInput {
+                            text <=> root.event-edit-title;
+                            a11y-label: is-de ? "Termintitel" : "Event title";
+                            placeholder: is-de ? "z. B. Arzttermin" : "e. g. Doctor appointment";
+                        }
+
+                        VerticalLayout {
+                            spacing: 6px;
+
+                            Text {
+                                text: is-de ? "Datum" : "Date";
+                                color: Theme.text-secondary;
+                                font-size: Theme.fs-caption;
+                                font-weight: 700;
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+
+                                IconActionButton {
+                                    icon-text: "−";
+                                    a11y-label: is-de ? "Tag zurück" : "Previous day";
+                                    clicked => { root.event-adjust-date(-1); }
+                                }
+
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    height: Theme.touch-min;
+                                    border-radius: 12px;
+                                    background: Theme.surface-alt;
+                                    border-width: 1px;
+                                    border-color: Theme.border-subtle;
+
+                                    Text {
+                                        text: event-edit-date;
+                                        color: Theme.text-primary;
+                                        font-size: Theme.fs-body;
+                                        font-weight: 700;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                IconActionButton {
+                                    icon-text: "+";
+                                    a11y-label: is-de ? "Tag vor" : "Next day";
+                                    clicked => { root.event-adjust-date(1); }
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            spacing: 6px;
+
+                            Text {
+                                text: is-de ? "Startzeit" : "Start time";
+                                color: Theme.text-secondary;
+                                font-size: Theme.fs-caption;
+                                font-weight: 700;
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+
+                                IconActionButton {
+                                    icon-text: "−15";
+                                    a11y-label: is-de ? "15 Minuten früher" : "15 minutes earlier";
+                                    clicked => { root.event-adjust-time(-15); }
+                                }
+
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    height: Theme.touch-min;
+                                    border-radius: 12px;
+                                    background: Theme.surface-alt;
+                                    border-width: 1px;
+                                    border-color: Theme.border-subtle;
+
+                                    Text {
+                                        text: event-edit-time;
+                                        color: Theme.text-primary;
+                                        font-size: Theme.fs-body;
+                                        font-weight: 800;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                IconActionButton {
+                                    icon-text: "+15";
+                                    a11y-label: is-de ? "15 Minuten später" : "15 minutes later";
+                                    clicked => { root.event-adjust-time(15); }
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            spacing: 6px;
+
+                            Text {
+                                text: is-de ? "Kategorie" : "Category";
+                                color: Theme.text-secondary;
+                                font-size: Theme.fs-caption;
+                                font-weight: 700;
+                            }
+
+                            Flickable {
+                                height: 40px;
+                                interactive: true;
+                                viewport-height: self.height;
+                                viewport-width: max(self.width, event-cat-row.preferred-width);
+
+                                event-cat-row := HorizontalLayout {
+                                    height: parent.height;
+                                    spacing: 6px;
+                                    for cat in categories: TagChip {
+                                        label: cat.name;
+                                        dot-color: cat.color;
+                                        active: event-edit-category-id == cat.id;
+                                        clicked => { root.event-select-category(cat.id); }
+                                    }
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            spacing: 6px;
+
+                            Text {
+                                text: is-de ? "Erinnerung" : "Reminder";
+                                color: Theme.text-secondary;
+                                font-size: Theme.fs-caption;
+                                font-weight: 700;
+                            }
+
+                            Flickable {
+                                height: 40px;
+                                interactive: true;
+                                viewport-height: self.height;
+                                viewport-width: max(self.width, event-reminder-row.preferred-width);
+
+                                event-reminder-row := HorizontalLayout {
+                                    height: parent.height;
+                                    spacing: 6px;
+                                    TagChip {
+                                        label: is-de ? "Aus" : "Off";
+                                        active: event-edit-lead-min == -1;
+                                        clicked => { root.event-set-lead(-1); }
+                                    }
+                                    TagChip {
+                                        label: is-de ? "Pünktlich" : "On time";
+                                        active: event-edit-lead-min == 0;
+                                        clicked => { root.event-set-lead(0); }
+                                    }
+                                    TagChip {
+                                        label: is-de ? "10 Min" : "10 min";
+                                        active: event-edit-lead-min == 10;
+                                        clicked => { root.event-set-lead(10); }
+                                    }
+                                    TagChip {
+                                        label: is-de ? "30 Min" : "30 min";
+                                        active: event-edit-lead-min == 30;
+                                        clicked => { root.event-set-lead(30); }
+                                    }
+                                    TagChip {
+                                        label: is-de ? "1 Std" : "1 hour";
+                                        active: event-edit-lead-min == 60;
+                                        clicked => { root.event-set-lead(60); }
+                                    }
+                                    TagChip {
+                                        label: is-de ? "1 Tag" : "1 day";
+                                        active: event-edit-lead-min == 1440;
+                                        clicked => { root.event-set-lead(1440); }
+                                    }
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+
+                            if event-edit-id >= 0: ActionPill {
+                                label: is-de ? "Löschen" : "Delete";
+                                danger: true;
+                                clicked => { root.delete-event-confirm-open = true; }
+                            }
+
+                            ActionPill {
+                                horizontal-stretch: 1;
+                                label: is-de ? "Speichern" : "Save";
+                                primary: true;
+                                clicked => { root.save-event(); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        ConfirmModal {
+            open: delete-event-confirm-open;
+            title: is-de ? "Termin löschen?" : "Delete event?";
+            message: is-de ? "Der Termin kommt in den Papierkorb und kann später wiederhergestellt werden." : "The event moves to Trash and can be restored later.";
+            confirm-label: is-de ? "Löschen" : "Delete";
+            cancel-label: is-de ? "Abbrechen" : "Cancel";
+            inset-top: root.inset-top;
+            inset-bottom: root.inset-bottom;
+            inset-ime: root.inset-ime;
+            confirmed => { root.delete-event(); }
+            cancelled => { root.delete-event-confirm-open = false; }
         }
 
         // ============================================================

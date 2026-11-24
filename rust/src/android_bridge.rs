@@ -202,6 +202,52 @@ mod imp {
         });
     }
 
+    pub fn schedule_event_reminder(
+        event_id: i64,
+        title: &str,
+        year: i32,
+        month: i32,
+        day: i32,
+        hour: i32,
+        minute: i32,
+        lead_minutes: i32,
+        is_de: bool,
+    ) -> bool {
+        with_activity("scheduleEventReminder", |env, activity| {
+            let jtitle = env.new_string(title)?;
+            let val = env.call_method(
+                activity,
+                "scheduleEventReminder",
+                "(JLjava/lang/String;IIIIIIZ)Z",
+                &[
+                    JValue::Long(event_id),
+                    JValue::Object(&jtitle),
+                    JValue::Int(year),
+                    JValue::Int(month),
+                    JValue::Int(day),
+                    JValue::Int(hour),
+                    JValue::Int(minute),
+                    JValue::Int(lead_minutes),
+                    JValue::Bool(if is_de { 1 } else { 0 }),
+                ],
+            )?;
+            val.z()
+        })
+        .unwrap_or(false)
+    }
+
+    pub fn cancel_event_reminder(event_id: i64) {
+        let _ = with_activity("cancelEventReminder", |env, activity| {
+            env.call_method(
+                activity,
+                "cancelEventReminder",
+                "(J)V",
+                &[JValue::Long(event_id)],
+            )?;
+            Ok(())
+        });
+    }
+
     pub fn get_system_insets_dp() -> (i32, i32, i32) {
         with_activity("getSystemInsetsDp", |env, activity| {
             let val = env.call_method(activity, "getSystemInsetsDp", "()[I", &[])?;
@@ -260,6 +306,14 @@ mod imp {
     pub fn take_pending_open_task_id() -> Option<i64> {
         with_activity("takePendingOpenTaskId", |env, activity| {
             let val = env.call_method(activity, "takePendingOpenTaskId", "()J", &[])?;
+            val.j()
+        })
+        .filter(|&id| id >= 0)
+    }
+
+    pub fn take_pending_open_event_id() -> Option<i64> {
+        with_activity("takePendingOpenEventId", |env, activity| {
+            let val = env.call_method(activity, "takePendingOpenEventId", "()J", &[])?;
             val.j()
         })
         .filter(|&id| id >= 0)
@@ -352,6 +406,22 @@ mod imp {
 
     pub fn cancel_reminder(_task_id: i64) {}
 
+    pub fn schedule_event_reminder(
+        _event_id: i64,
+        _title: &str,
+        _year: i32,
+        _month: i32,
+        _day: i32,
+        _hour: i32,
+        _minute: i32,
+        _lead_minutes: i32,
+        _is_de: bool,
+    ) -> bool {
+        false
+    }
+
+    pub fn cancel_event_reminder(_event_id: i64) {}
+
     pub fn get_system_insets_dp() -> (i32, i32, i32) {
         (0, 0, 0)
     }
@@ -387,6 +457,10 @@ mod imp {
     }
 
     pub fn take_pending_open_task_id() -> Option<i64> {
+        None
+    }
+
+    pub fn take_pending_open_event_id() -> Option<i64> {
         None
     }
 
@@ -457,6 +531,35 @@ pub fn cancel_reminder(task_id: i64) {
     imp::cancel_reminder(task_id);
 }
 
+#[allow(clippy::too_many_arguments)]
+pub fn schedule_event_reminder(
+    event_id: i64,
+    title: &str,
+    year: i32,
+    month: i32,
+    day: i32,
+    hour: i32,
+    minute: i32,
+    lead_minutes: i32,
+    is_de: bool,
+) -> bool {
+    imp::schedule_event_reminder(
+        event_id,
+        title,
+        year,
+        month,
+        day,
+        hour,
+        minute,
+        lead_minutes,
+        is_de,
+    )
+}
+
+pub fn cancel_event_reminder(event_id: i64) {
+    imp::cancel_event_reminder(event_id);
+}
+
 pub fn get_system_insets_dp() -> (i32, i32, i32) {
     imp::get_system_insets_dp()
 }
@@ -500,6 +603,10 @@ pub fn take_pending_shared_text() -> Option<String> {
 
 pub fn take_pending_open_task_id() -> Option<i64> {
     imp::take_pending_open_task_id()
+}
+
+pub fn take_pending_open_event_id() -> Option<i64> {
+    imp::take_pending_open_event_id()
 }
 
 pub fn take_pending_action() -> Option<String> {

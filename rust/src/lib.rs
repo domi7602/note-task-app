@@ -8,8 +8,8 @@ pub mod vault;
 use crate::crypto::CryptoError;
 use crate::db::{VaultDb, VaultError};
 use crate::models::{
-    parse_hex_color, AppSettings, BlockKind, Category, MarkdownBlock, Note, Priority, TaskFilter,
-    TaskItem, TaskRecurrence, TextSegment,
+    parse_hex_color, AppSettings, BlockKind, Category, EventItem, MarkdownBlock, Note, Priority,
+    TaskFilter, TaskItem, TaskRecurrence, TextSegment,
 };
 use crate::vault::{
     count_markdown_checkboxes, extract_markdown_todos, extract_tags, extract_wikilinks,
@@ -46,6 +46,22 @@ fn now_unix_secs() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(1)
+}
+
+fn shift_event_date(date: &str, delta_days: i32) -> String {
+    let Some((year, month, day)) = calendar::parse_date_ymd(date) else {
+        return date.to_string();
+    };
+    let (year, month, day) = calendar::add_days(year, month, day, delta_days);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+fn shift_event_time(time: &str, delta_minutes: i32) -> String {
+    let Some((hour, minute)) = calendar::parse_time_hm(time) else {
+        return time.to_string();
+    };
+    let (_, _, _, hour, minute) = calendar::add_minutes(2026, 1, 1, hour, minute, delta_minutes);
+    format!("{hour:02}:{minute:02}")
 }
 
 fn color_from_hex(hex: &str) -> Color {
@@ -156,7 +172,8 @@ fn reminder_not_scheduled_msg(is_de: bool) -> String {
     if is_de {
         "Aufgabe gespeichert — Erinnerung konnte nicht geplant werden (Zeit liegt in der Vergangenheit oder Berechtigung fehlt)".to_string()
     } else {
-        "Task saved — reminder could not be scheduled (time in the past or permission missing)".to_string()
+        "Task saved — reminder could not be scheduled (time in the past or permission missing)"
+            .to_string()
     }
 }
 
@@ -166,9 +183,13 @@ fn blocks_to_preview_data(blocks: &[MarkdownBlock]) -> Vec<MarkdownBlockData> {
         .map(|block| {
             let (kind, level, checked, line_idx, fallback_text) = match &block.kind {
                 BlockKind::Paragraph { text } => (0, 0, false, -1, text.as_str()),
-                BlockKind::Heading { level, text } => (1, (*level as i32).clamp(1, 3), false, -1, text.as_str()),
+                BlockKind::Heading { level, text } => {
+                    (1, (*level as i32).clamp(1, 3), false, -1, text.as_str())
+                }
                 BlockKind::Bullet { text } => (2, 0, false, -1, text.as_str()),
-                BlockKind::Numbered { number, text } => (3, *number as i32, false, -1, text.as_str()),
+                BlockKind::Numbered { number, text } => {
+                    (3, *number as i32, false, -1, text.as_str())
+                }
                 BlockKind::Checkbox {
                     line_idx,
                     checked,
@@ -178,18 +199,19 @@ fn blocks_to_preview_data(blocks: &[MarkdownBlock]) -> Vec<MarkdownBlockData> {
                 BlockKind::Code { code, .. } => (6, 0, false, -1, code.as_str()),
             };
 
-            let display_text = if matches!(block.kind, BlockKind::Code { .. }) || block.segments.is_empty() {
-                fallback_text.to_string()
-            } else {
-                let mut out = String::new();
-                for seg in &block.segments {
-                    match seg {
-                        TextSegment::Plain(p) => out.push_str(p),
-                        TextSegment::WikiLink { display, .. } => out.push_str(display),
+            let display_text =
+                if matches!(block.kind, BlockKind::Code { .. }) || block.segments.is_empty() {
+                    fallback_text.to_string()
+                } else {
+                    let mut out = String::new();
+                    for seg in &block.segments {
+                        match seg {
+                            TextSegment::Plain(p) => out.push_str(p),
+                            TextSegment::WikiLink { display, .. } => out.push_str(display),
+                        }
                     }
-                }
-                out
-            };
+                    out
+                };
 
             let links: Vec<SharedString> = block
                 .wikilinks()
@@ -278,6 +300,7 @@ enum UndoAction {
     RestoreNote(i64),
     RestoreTask(i64),
     RestoreTasks(Vec<i64>),
+    RestoreEvent(i64),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -377,6 +400,35 @@ struct AgendaTaskUiSnapshot {
 }
 
 #[derive(Debug, Clone)]
+struct EventDayUiSnapshot {
+    day: i32,
+    in_month: bool,
+    is_today: bool,
+    is_selected: bool,
+    event_count: i32,
+}
+
+#[derive(Debug, Clone)]
+struct EventRowUiSnapshot {
+    id: i32,
+    title: String,
+    time: String,
+    category_name: String,
+    category_color: Color,
+    reminder_label: String,
+}
+
+#[derive(Debug, Clone)]
+struct EventUiSnapshot {
+    month_label: String,
+    days: Vec<EventDayUiSnapshot>,
+    selected_date_label: String,
+    selected_events: Vec<EventRowUiSnapshot>,
+    month_event_count: i32,
+    today_event_count: i32,
+}
+
+#[derive(Debug, Clone)]
 struct UiSnapshot {
     dark_mode: bool,
     accent_index: i32,
@@ -400,6 +452,7 @@ struct UiSnapshot {
     selected_task_category_color: Color,
     tasks: Vec<TaskRowUiSnapshot>,
     agenda_tasks: Vec<AgendaTaskUiSnapshot>,
+    events: EventUiSnapshot,
     trash_count: i32,
     vault_lock_enabled: bool,
     vault_locked: bool,
@@ -442,9 +495,22 @@ struct TaskEditSnapshot {
 }
 
 #[derive(Debug, Clone)]
+struct EventEditSnapshot {
+    id: i32,
+    title: String,
+    category_id: i32,
+    category_name: String,
+    category_color: Color,
+    event_date: String,
+    event_time: String,
+    remind_lead_min: i32,
+}
+
+#[derive(Debug, Clone)]
 struct TrashItemSnapshot {
     id: i32,
     is_note: bool,
+    is_event: bool,
     title: String,
     subtitle: String,
     category_color: Color,
@@ -462,8 +528,10 @@ struct AppState {
     categories: Vec<Category>,
     notes: Vec<Note>,
     tasks: Vec<TaskItem>,
+    events: Vec<EventItem>,
     deleted_notes_count: usize,
     deleted_tasks_count: usize,
+    deleted_events_count: usize,
     settings: AppSettings,
 
     vault_lock_enabled: bool,
@@ -475,6 +543,12 @@ struct AppState {
     task_filter: TaskFilter,
     selected_task_category: i64,
     task_search: String,
+
+    event_view_year: i32,
+    event_view_month: i32,
+    event_selected_year: i32,
+    event_selected_month: i32,
+    event_selected_day: i32,
 
     active_tab: i32,
     compact_notes: bool,
@@ -524,8 +598,10 @@ impl AppState {
             categories: Vec::new(),
             notes: Vec::new(),
             tasks: Vec::new(),
+            events: Vec::new(),
             deleted_notes_count: 0,
             deleted_tasks_count: 0,
+            deleted_events_count: 0,
             settings: AppSettings::default(),
             vault_lock_enabled: false,
             vault_locked: false,
@@ -535,6 +611,11 @@ impl AppState {
             task_filter: TaskFilter::Open,
             selected_task_category: 0,
             task_search: String::new(),
+            event_view_year: y,
+            event_view_month: m,
+            event_selected_year: y,
+            event_selected_month: m,
+            event_selected_day: d,
             active_tab: 0,
             compact_notes: false,
             editing_note_id: None,
@@ -570,7 +651,12 @@ impl AppState {
         self.settings.language_index == 1
     }
 
-    fn make_toast(&mut self, text: impl Into<String>, is_error: bool, action_label: impl Into<String>) -> ToastRequest {
+    fn make_toast(
+        &mut self,
+        text: impl Into<String>,
+        is_error: bool,
+        action_label: impl Into<String>,
+    ) -> ToastRequest {
         self.toast_seq = self.toast_seq.wrapping_add(1);
         ToastRequest {
             text: text.into(),
@@ -610,7 +696,11 @@ impl AppState {
         let explicit_lang = db.get_setting(KV_LANGUAGE_EXPLICIT).ok().flatten();
         if explicit_lang.as_deref() != Some("1") {
             if let Some(sys_lang) = android_bridge::get_system_language() {
-                let wanted = if sys_lang.eq_ignore_ascii_case("de") { 1 } else { 0 };
+                let wanted = if sys_lang.eq_ignore_ascii_case("de") {
+                    1
+                } else {
+                    0
+                };
                 if self.settings.language_index != wanted {
                     self.settings.language_index = wanted;
                     if let Err(e) = db.save_settings(&self.settings) {
@@ -644,7 +734,7 @@ impl AppState {
         };
         if let Ok(Some(v)) = db.get_setting(KV_ACTIVE_TAB) {
             if let Ok(tab) = v.parse::<i32>() {
-                self.active_tab = tab.clamp(0, 2);
+                self.active_tab = tab.clamp(0, 3);
             }
         }
         if let Ok(Some(v)) = db.get_setting(KV_COMPACT_NOTES) {
@@ -668,9 +758,11 @@ impl AppState {
     fn clear_decrypted_memory(&mut self) {
         self.notes.clear();
         self.tasks.clear();
+        self.events.clear();
         self.categories.clear();
         self.deleted_notes_count = 0;
         self.deleted_tasks_count = 0;
+        self.deleted_events_count = 0;
         self.editing_note_id = None;
         self.editor_dirty = false;
         self.editor_edit_seq = self.editor_edit_seq.wrapping_add(1);
@@ -688,7 +780,9 @@ impl AppState {
             return Err(db_unavailable_msg(is_de));
         };
 
-        self.settings = db.load_settings().map_err(|e| format_vault_error(&e, is_de))?;
+        self.settings = db
+            .load_settings()
+            .map_err(|e| format_vault_error(&e, is_de))?;
         let is_de = self.is_de();
         self.vault_lock_enabled = db
             .has_vault_lock()
@@ -707,6 +801,9 @@ impl AppState {
             .map_err(|e| format_vault_error(&e, is_de))?;
         self.notes = db.list_notes().map_err(|e| format_vault_error(&e, is_de))?;
         self.tasks = db.list_tasks().map_err(|e| format_vault_error(&e, is_de))?;
+        self.events = db
+            .list_events()
+            .map_err(|e| format_vault_error(&e, is_de))?;
         self.deleted_notes_count = db
             .list_deleted_notes()
             .map_err(|e| format_vault_error(&e, is_de))?
@@ -715,10 +812,17 @@ impl AppState {
             .list_deleted_tasks()
             .map_err(|e| format_vault_error(&e, is_de))?
             .len();
+        self.deleted_events_count = db
+            .list_deleted_events()
+            .map_err(|e| format_vault_error(&e, is_de))?
+            .len();
 
         // Guard against deleted task/note filter categories
         if self.selected_task_category > 0
-            && !self.categories.iter().any(|c| c.id == self.selected_task_category)
+            && !self
+                .categories
+                .iter()
+                .any(|c| c.id == self.selected_task_category)
         {
             self.selected_task_category = 0;
             if let Err(e) = db.set_setting(KV_TASK_CATEGORY_ID, "0") {
@@ -726,7 +830,10 @@ impl AppState {
             }
         }
         if self.selected_note_category > 0
-            && !self.categories.iter().any(|c| c.id == self.selected_note_category)
+            && !self
+                .categories
+                .iter()
+                .any(|c| c.id == self.selected_note_category)
         {
             self.selected_note_category = 0;
         }
@@ -750,12 +857,14 @@ impl AppState {
         } else {
             (self.cal_sel_year, self.cal_sel_month, self.cal_sel_day)
         };
-        let days = calendar::build_month_grid(self.cal_view_year, self.cal_view_month, today, selected);
+        let days =
+            calendar::build_month_grid(self.cal_view_year, self.cal_view_month, today, selected);
 
         let new_task_has_schedule = self.quick_schedule.is_some();
         let new_task_schedule_label = if let Some(ref qs) = self.quick_schedule {
-            let short =
-                calendar::format_due_short(qs.year, qs.month, qs.day, qs.hour, qs.minute, today, is_de);
+            let short = calendar::format_due_short(
+                qs.year, qs.month, qs.day, qs.hour, qs.minute, today, is_de,
+            );
             let badge = calendar::format_reminder_badge(qs.lead_min, is_de);
             if badge.is_empty() {
                 short
@@ -781,22 +890,247 @@ impl AppState {
         }
     }
 
+    fn event_date_string(&self) -> String {
+        format!(
+            "{:04}-{:02}-{:02}",
+            self.event_selected_year, self.event_selected_month, self.event_selected_day
+        )
+    }
+
+    fn move_event_month(&mut self, delta: i32) {
+        let month_index = self.event_view_year * 12 + (self.event_view_month - 1) + delta;
+        self.event_view_year = month_index.div_euclid(12);
+        self.event_view_month = month_index.rem_euclid(12) + 1;
+        self.event_selected_year = self.event_view_year;
+        self.event_selected_month = self.event_view_month;
+        self.event_selected_day = 1;
+    }
+
+    fn select_event_day(&mut self, day: i32) {
+        if (1..=calendar::days_in_month(self.event_view_year, self.event_view_month)).contains(&day)
+        {
+            self.event_selected_year = self.event_view_year;
+            self.event_selected_month = self.event_view_month;
+            self.event_selected_day = day;
+        }
+    }
+
+    fn build_event_snapshot(&self, now: (i32, i32, i32, i32, i32)) -> EventUiSnapshot {
+        let is_de = self.is_de();
+        let today = (now.0, now.1, now.2);
+        let today_date = format!("{:04}-{:02}-{:02}", today.0, today.1, today.2);
+        let month_prefix = format!("{:04}-{:02}-", self.event_view_year, self.event_view_month);
+        let selected_date = self.event_date_string();
+        let visible_events = if self.vault_locked {
+            Vec::new()
+        } else {
+            self.events.clone()
+        };
+
+        let month_event_count = visible_events
+            .iter()
+            .filter(|event| event.event_date.starts_with(&month_prefix))
+            .count() as i32;
+        let today_event_count = visible_events
+            .iter()
+            .filter(|event| event.event_date == today_date)
+            .count() as i32;
+
+        let grid = calendar::build_month_grid(
+            self.event_view_year,
+            self.event_view_month,
+            today,
+            (
+                self.event_selected_year,
+                self.event_selected_month,
+                self.event_selected_day,
+            ),
+        );
+        let days = grid
+            .into_iter()
+            .map(|cell| {
+                let date = format!(
+                    "{:04}-{:02}-{:02}",
+                    self.event_view_year, self.event_view_month, cell.day
+                );
+                let event_count = if cell.in_month {
+                    visible_events
+                        .iter()
+                        .filter(|event| event.event_date == date)
+                        .count() as i32
+                } else {
+                    0
+                };
+                EventDayUiSnapshot {
+                    day: cell.day,
+                    in_month: cell.in_month,
+                    is_today: cell.is_today,
+                    is_selected: cell.is_selected,
+                    event_count,
+                }
+            })
+            .collect();
+
+        let selected_events = visible_events
+            .iter()
+            .filter(|event| event.event_date == selected_date)
+            .map(|event| {
+                let (category_name, category_color) = self.category_meta(event.category_id);
+                EventRowUiSnapshot {
+                    id: event.id as i32,
+                    title: event.title.clone(),
+                    time: event.event_time.clone(),
+                    category_name,
+                    category_color,
+                    reminder_label: calendar::format_reminder_badge(event.remind_lead_min, is_de),
+                }
+            })
+            .collect();
+
+        let weekday = calendar::weekday_mon0(
+            self.event_selected_year,
+            self.event_selected_month,
+            self.event_selected_day,
+        ) as usize;
+        let weekday_label = if is_de {
+            ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"][weekday]
+        } else {
+            ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][weekday]
+        };
+
+        EventUiSnapshot {
+            month_label: format!(
+                "{} {}",
+                calendar::month_name(self.event_view_month, is_de),
+                self.event_view_year
+            ),
+            days,
+            selected_date_label: format!(
+                "{weekday_label}, {:02}.{:02}.{}",
+                self.event_selected_day, self.event_selected_month, self.event_selected_year
+            ),
+            selected_events,
+            month_event_count,
+            today_event_count,
+        }
+    }
+
+    fn build_event_edit_snapshot(&self, event_id: Option<i64>) -> EventEditSnapshot {
+        let event = event_id.and_then(|id| self.events.iter().find(|event| event.id == id));
+        let category_id = event.map(|event| event.category_id).unwrap_or(1);
+        let (category_name, category_color) = self.category_meta(category_id);
+        EventEditSnapshot {
+            id: event.map(|event| event.id as i32).unwrap_or(-1),
+            title: event.map(|event| event.title.clone()).unwrap_or_default(),
+            category_id: category_id as i32,
+            category_name,
+            category_color,
+            event_date: event
+                .map(|event| event.event_date.clone())
+                .unwrap_or_else(|| self.event_date_string()),
+            event_time: event
+                .map(|event| event.event_time.clone())
+                .unwrap_or_else(|| "09:00".to_string()),
+            remind_lead_min: event.map(|event| event.remind_lead_min).unwrap_or(-1),
+        }
+    }
+
+    fn schedule_event_reminder_if_needed(&self, event: &EventItem) -> Option<bool> {
+        if event.remind_lead_min < 0 {
+            return None;
+        }
+        let (Some((year, month, day)), Some((hour, minute))) = (
+            calendar::parse_date_ymd(&event.event_date),
+            calendar::parse_time_hm(&event.event_time),
+        ) else {
+            return None;
+        };
+        Some(android_bridge::schedule_event_reminder(
+            event.id,
+            &event.title,
+            year,
+            month,
+            day,
+            hour,
+            minute,
+            event.remind_lead_min,
+            self.is_de(),
+        ))
+    }
+
+    fn save_event_fields(
+        &mut self,
+        event_id: Option<i64>,
+        title: &str,
+        event_date: &str,
+        event_time: &str,
+        category_id: i64,
+        remind_lead_min: i32,
+    ) -> Result<(i64, Option<bool>), ToastRequest> {
+        let is_de = self.is_de();
+        let Some(ref db) = self.db else {
+            return Err(self.make_toast(db_unavailable_msg(is_de), true, ""));
+        };
+        let saved_id = if let Some(id) = event_id {
+            db.update_event(
+                id,
+                title,
+                event_date,
+                event_time,
+                category_id,
+                remind_lead_min,
+            )
+            .map_err(|e| self.make_err_toast(&e))?;
+            id
+        } else {
+            db.add_event(title, event_date, event_time, category_id, remind_lead_min)
+                .map_err(|e| self.make_err_toast(&e))?
+        };
+
+        android_bridge::cancel_event_reminder(saved_id);
+        if let Err(msg) = self.reload_all() {
+            return Err(self.make_toast(msg, true, ""));
+        }
+        if let Some((year, month, day)) = calendar::parse_date_ymd(event_date) {
+            self.event_view_year = year;
+            self.event_view_month = month;
+            self.event_selected_year = year;
+            self.event_selected_month = month;
+            self.event_selected_day = day;
+        }
+        let reminder = self
+            .events
+            .iter()
+            .find(|event| event.id == saved_id)
+            .and_then(|event| self.schedule_event_reminder_if_needed(event));
+        Ok((saved_id, reminder))
+    }
+
+    fn delete_event_fields(&mut self, event_id: i64) -> Result<(), ToastRequest> {
+        let is_de = self.is_de();
+        let Some(ref db) = self.db else {
+            return Err(self.make_toast(db_unavailable_msg(is_de), true, ""));
+        };
+        db.delete_event(event_id)
+            .map_err(|e| self.make_err_toast(&e))?;
+        android_bridge::cancel_event_reminder(event_id);
+        self.reload_all()
+            .map_err(|msg| self.make_toast(msg, true, ""))
+    }
+
     fn build_ui_snapshot(&self, editor_cat_id_from_ui: i32) -> UiSnapshot {
         // Call android_bridge::get_local_date_time() ONCE per sync!
         let now = android_bridge::get_local_date_time();
         let (ty, tm, td, th, tmin) = now;
         let today = (ty, tm, td);
         let is_de = self.is_de();
+        let events = self.build_event_snapshot(now);
 
         let categories: Vec<CategoryUiSnapshot> = self
             .categories
             .iter()
             .map(|c| {
-                let note_count = self
-                    .notes
-                    .iter()
-                    .filter(|n| n.category_id == c.id)
-                    .count() as i32;
+                let note_count = self.notes.iter().filter(|n| n.category_id == c.id).count() as i32;
                 CategoryUiSnapshot {
                     id: c.id as i32,
                     name: localize_category_name(&c.name, is_de),
@@ -954,8 +1288,8 @@ impl AppState {
                 if (t.is_alarm || t.priority == Priority::High) && !reminder_display.is_empty() {
                     reminder_display = reminder_display.replacen("🔔", "⏰", 1);
                 }
-                let is_overdue =
-                    !t.is_done && calendar::is_overdue(&t.due_date, &t.due_time, ty, tm, td, th, tmin);
+                let is_overdue = !t.is_done
+                    && calendar::is_overdue(&t.due_date, &t.due_time, ty, tm, td, th, tmin);
                 let recurrence_label =
                     crate::models::recurrence_badge(t.recurrence, t.recur_days, is_de);
 
@@ -984,8 +1318,7 @@ impl AppState {
             .filter_map(|t| {
                 let overdue = calendar::is_overdue(&t.due_date, &t.due_time, ty, tm, td, th, tmin);
                 let due_today = t.due_date == today_ymd
-                    || (t.due_date.is_empty()
-                        && matches!(t.due_label.as_str(), "Today" | "Heute"));
+                    || (t.due_date.is_empty() && matches!(t.due_label.as_str(), "Today" | "Heute"));
                 (overdue || due_today).then_some((overdue, t))
             })
             .collect::<Vec<_>>();
@@ -1014,7 +1347,9 @@ impl AppState {
             })
             .collect();
 
-        let trash_count = (self.deleted_notes_count + self.deleted_tasks_count) as i32;
+        let trash_count = (self.deleted_notes_count
+            + self.deleted_tasks_count
+            + self.deleted_events_count) as i32;
         let calendar = self.build_calendar_snapshot(now);
 
         UiSnapshot {
@@ -1040,6 +1375,7 @@ impl AppState {
             selected_task_category_color,
             tasks,
             agenda_tasks,
+            events,
             trash_count,
             vault_lock_enabled: self.vault_lock_enabled,
             vault_locked: self.vault_locked,
@@ -1064,10 +1400,7 @@ impl AppState {
         let backlinks = if include_backlinks {
             if let (Some(id), Some(ref db)) = (note_id, &self.db) {
                 match db.find_backlinks_for_note(id, title) {
-                    Ok(rows) => rows
-                        .into_iter()
-                        .map(|n| (n.title, n.id as i32))
-                        .collect(),
+                    Ok(rows) => rows.into_iter().map(|n| (n.title, n.id as i32)).collect(),
                     Err(e) => {
                         log::warn!("find_backlinks_for_note failed: {e}");
                         Vec::new()
@@ -1093,7 +1426,8 @@ impl AppState {
         self.editing_note_id = Some(note.id);
         self.editor_dirty = false;
         self.editor_edit_seq = self.editor_edit_seq.wrapping_add(1);
-        let links = self.build_editor_links_snapshot(Some(note.id), &note.title, &note.content, true);
+        let links =
+            self.build_editor_links_snapshot(Some(note.id), &note.title, &note.content, true);
         let start_in_preview = has_meaningful_body_for_reading(&note.title, &note.content);
         let preview_blocks = if start_in_preview {
             blocks_to_preview_data(&parse_markdown_blocks(&note.content))
@@ -1194,25 +1528,28 @@ impl AppState {
             });
         };
 
-        let deleted_notes = db
-            .list_deleted_notes()
-            .map_err(|e| ToastRequest {
-                text: format_vault_error(&e, is_de),
-                is_error: true,
-                action_label: String::new(),
-                seq: self.toast_seq.wrapping_add(1),
-            })?;
-        let deleted_tasks = db
-            .list_deleted_tasks()
-            .map_err(|e| ToastRequest {
-                text: format_vault_error(&e, is_de),
-                is_error: true,
-                action_label: String::new(),
-                seq: self.toast_seq.wrapping_add(1),
-            })?;
+        let deleted_notes = db.list_deleted_notes().map_err(|e| ToastRequest {
+            text: format_vault_error(&e, is_de),
+            is_error: true,
+            action_label: String::new(),
+            seq: self.toast_seq.wrapping_add(1),
+        })?;
+        let deleted_tasks = db.list_deleted_tasks().map_err(|e| ToastRequest {
+            text: format_vault_error(&e, is_de),
+            is_error: true,
+            action_label: String::new(),
+            seq: self.toast_seq.wrapping_add(1),
+        })?;
+        let deleted_events = db.list_deleted_events().map_err(|e| ToastRequest {
+            text: format_vault_error(&e, is_de),
+            is_error: true,
+            action_label: String::new(),
+            seq: self.toast_seq.wrapping_add(1),
+        })?;
 
         let now_ts = now_unix_secs();
-        let mut combined: Vec<(i64, TrashItemSnapshot)> = Vec::with_capacity(deleted_notes.len() + deleted_tasks.len());
+        let mut combined: Vec<(i64, TrashItemSnapshot)> =
+            Vec::with_capacity(deleted_notes.len() + deleted_tasks.len() + deleted_events.len());
 
         for n in deleted_notes {
             let (cat_name, cat_color) = self.category_meta(n.category_id);
@@ -1221,6 +1558,7 @@ impl AppState {
                 TrashItemSnapshot {
                     id: n.id as i32,
                     is_note: true,
+                    is_event: false,
                     title: n.title,
                     subtitle: cat_name,
                     category_color: cat_color,
@@ -1236,10 +1574,27 @@ impl AppState {
                 TrashItemSnapshot {
                     id: t.id as i32,
                     is_note: false,
+                    is_event: false,
                     title: t.title,
                     subtitle: cat_name,
                     category_color: cat_color,
                     deleted_label: calendar::format_relative_ts(t.deleted_ts, now_ts, is_de),
+                },
+            ));
+        }
+
+        for event in deleted_events {
+            let (cat_name, cat_color) = self.category_meta(event.category_id);
+            combined.push((
+                event.deleted_ts,
+                TrashItemSnapshot {
+                    id: event.id as i32,
+                    is_note: false,
+                    is_event: true,
+                    title: event.title,
+                    subtitle: cat_name,
+                    category_color: cat_color,
+                    deleted_label: calendar::format_relative_ts(event.deleted_ts, now_ts, is_de),
                 },
             ));
         }
@@ -1250,7 +1605,13 @@ impl AppState {
         Ok(TrashUiSnapshot { items, count })
     }
 
-    fn take_cal_snapshot(&mut self, target: CalendarTarget, cur_due_label: &str, cur_lead: i32, cur_alarm: bool) {
+    fn take_cal_snapshot(
+        &mut self,
+        target: CalendarTarget,
+        cur_due_label: &str,
+        cur_lead: i32,
+        cur_alarm: bool,
+    ) {
         self.cal_snapshot = Some(CalendarSnapshot {
             target,
             cal_view_year: self.cal_view_year,
@@ -1330,6 +1691,16 @@ impl AppState {
             }
             Err(e) => {
                 log::warn!("Failed to list pending reminders: {e}");
+            }
+        }
+        for event in &self.events {
+            if let Some(scheduled) = self.schedule_event_reminder_if_needed(event) {
+                if !scheduled {
+                    log::debug!(
+                        "Pending reminder for event {} not scheduled (past or non-Android)",
+                        event.id
+                    );
+                }
             }
         }
     }
@@ -1462,7 +1833,10 @@ fn apply_ui_snapshot(ui: &MainWindow, snap: UiSnapshot) {
         todo_total: n.todo_total,
         updated_at: SharedString::from(n.updated_at),
         tags: ModelRc::new(VecModel::from(
-            n.tags.into_iter().map(SharedString::from).collect::<Vec<_>>(),
+            n.tags
+                .into_iter()
+                .map(SharedString::from)
+                .collect::<Vec<_>>(),
         )),
         extra_tags_count: n.extra_tags_count,
     };
@@ -1518,6 +1892,7 @@ fn apply_ui_snapshot(ui: &MainWindow, snap: UiSnapshot) {
     ui.set_vault_locked(snap.vault_locked);
 
     apply_calendar_ui(ui, snap.calendar);
+    apply_event_ui(ui, snap.events);
 }
 
 fn apply_editor_links(ui: &MainWindow, links: EditorLinksSnapshot, include_backlinks: bool) {
@@ -1571,13 +1946,27 @@ fn apply_open_editor(ui: &MainWindow, snap: OpenEditorSnapshot) {
 
 fn task_edit_days_mask(ui: &MainWindow) -> i32 {
     let mut mask = 0;
-    if ui.get_task_edit_day_0() { mask |= 1; }
-    if ui.get_task_edit_day_1() { mask |= 2; }
-    if ui.get_task_edit_day_2() { mask |= 4; }
-    if ui.get_task_edit_day_3() { mask |= 8; }
-    if ui.get_task_edit_day_4() { mask |= 16; }
-    if ui.get_task_edit_day_5() { mask |= 32; }
-    if ui.get_task_edit_day_6() { mask |= 64; }
+    if ui.get_task_edit_day_0() {
+        mask |= 1;
+    }
+    if ui.get_task_edit_day_1() {
+        mask |= 2;
+    }
+    if ui.get_task_edit_day_2() {
+        mask |= 4;
+    }
+    if ui.get_task_edit_day_3() {
+        mask |= 8;
+    }
+    if ui.get_task_edit_day_4() {
+        mask |= 16;
+    }
+    if ui.get_task_edit_day_5() {
+        mask |= 32;
+    }
+    if ui.get_task_edit_day_6() {
+        mask |= 64;
+    }
     mask
 }
 
@@ -1604,6 +1993,51 @@ fn apply_task_edit(ui: &MainWindow, snap: TaskEditSnapshot) {
     ui.set_task_edit_open(true);
 }
 
+fn apply_event_edit(ui: &MainWindow, snap: EventEditSnapshot) {
+    ui.set_event_edit_id(snap.id);
+    ui.set_event_edit_title(SharedString::from(snap.title));
+    ui.set_event_edit_category_id(snap.category_id);
+    ui.set_event_edit_category_name(SharedString::from(snap.category_name));
+    ui.set_event_edit_category_color(snap.category_color);
+    ui.set_event_edit_date(SharedString::from(snap.event_date));
+    ui.set_event_edit_time(SharedString::from(snap.event_time));
+    ui.set_event_edit_lead_min(snap.remind_lead_min);
+    ui.set_delete_event_confirm_open(false);
+    ui.set_event_editor_open(true);
+}
+
+fn apply_event_ui(ui: &MainWindow, snap: EventUiSnapshot) {
+    let days: Vec<EventDayItem> = snap
+        .days
+        .into_iter()
+        .map(|day| EventDayItem {
+            day: day.day,
+            in_month: day.in_month,
+            is_today: day.is_today,
+            is_selected: day.is_selected,
+            event_count: day.event_count,
+        })
+        .collect();
+    let events: Vec<EventItemData> = snap
+        .selected_events
+        .into_iter()
+        .map(|event| EventItemData {
+            id: event.id,
+            title: SharedString::from(event.title),
+            time: SharedString::from(event.time),
+            category_name: SharedString::from(event.category_name),
+            category_color: event.category_color,
+            reminder_label: SharedString::from(event.reminder_label),
+        })
+        .collect();
+    ui.set_event_month_label(SharedString::from(snap.month_label));
+    ui.set_event_days(ModelRc::new(VecModel::from(days)));
+    ui.set_event_selected_date_label(SharedString::from(snap.selected_date_label));
+    ui.set_events(ModelRc::new(VecModel::from(events)));
+    ui.set_event_month_count(snap.month_event_count);
+    ui.set_event_today_count(snap.today_event_count);
+}
+
 fn apply_trash_snapshot(ui: &MainWindow, snap: TrashUiSnapshot) {
     let rows: Vec<TrashItemData> = snap
         .items
@@ -1611,6 +2045,7 @@ fn apply_trash_snapshot(ui: &MainWindow, snap: TrashUiSnapshot) {
         .map(|item| TrashItemData {
             id: item.id,
             is_note: item.is_note,
+            is_event: item.is_event,
             title: SharedString::from(item.title),
             subtitle: SharedString::from(item.subtitle),
             category_color: item.category_color,
@@ -1634,30 +2069,38 @@ fn apply_toast(
     ui.set_status_banner(SharedString::from(&toast.text));
 
     if !toast.is_error && !toast.text.is_empty() {
-        let delay_ms = if toast.action_label.is_empty() { 4000 } else { 5500 };
+        let delay_ms = if toast.action_label.is_empty() {
+            4000
+        } else {
+            5500
+        };
         let expected_seq = toast.seq;
         let ui_weak = ui.as_weak();
         let state_ref = state.clone();
-        toast_timer.start(TimerMode::SingleShot, Duration::from_millis(delay_ms), move || {
-            let should_clear = {
-                let mut s = state_ref.borrow_mut();
-                if s.toast_seq == expected_seq {
-                    s.pending_undo = None;
-                    true
-                } else {
-                    false
-                }
-            };
-            if should_clear {
-                if let Some(ui) = ui_weak.upgrade() {
-                    if !ui.get_status_is_error() {
-                        ui.set_status_action_label(SharedString::from(""));
-                        ui.set_status_is_error(false);
-                        ui.set_status_banner(SharedString::from(""));
+        toast_timer.start(
+            TimerMode::SingleShot,
+            Duration::from_millis(delay_ms),
+            move || {
+                let should_clear = {
+                    let mut s = state_ref.borrow_mut();
+                    if s.toast_seq == expected_seq {
+                        s.pending_undo = None;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if should_clear {
+                    if let Some(ui) = ui_weak.upgrade() {
+                        if !ui.get_status_is_error() {
+                            ui.set_status_action_label(SharedString::from(""));
+                            ui.set_status_is_error(false);
+                            ui.set_status_banner(SharedString::from(""));
+                        }
                     }
                 }
-            }
-        });
+            },
+        );
     }
 }
 
@@ -1725,59 +2168,67 @@ fn schedule_debounced_autosave(
     let state_ref = state.clone();
     let toast_timer_ref = toast_timer.clone();
     ui.set_editor_save_state(1); // "Saving…" indicator while the debounce runs
-    autosave_timer.start(TimerMode::SingleShot, Duration::from_millis(1200), move || {
-        let Some(ui) = ui_weak.upgrade() else {
-            return;
-        };
-        if !ui.get_editor_open() {
-            return;
-        }
-        let title_raw = ui.get_editor_title().to_string();
-        let content = ui.get_editor_content().to_string();
-        let category_id = ui.get_editor_category_id().max(1) as i64;
-        let pinned = ui.get_editor_pinned();
-        let preview_mode = ui.get_editor_preview_mode();
-
-        let (saved_id, synced_title, ui_snap, links_snap, err_toast) = {
-            let mut s = state_ref.borrow_mut();
-            if s.vault_locked || !s.editor_dirty || s.editor_edit_seq != expected_seq {
-                ui.set_editor_save_state(0);
+    autosave_timer.start(
+        TimerMode::SingleShot,
+        Duration::from_millis(1200),
+        move || {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            if !ui.get_editor_open() {
                 return;
             }
-            match s.save_editor_fields(&title_raw, &content, category_id, pinned, false) {
-                Ok(Some((id, synced))) => {
-                    let effective_title = synced.as_deref().unwrap_or(title_raw.trim());
-                    let links =
-                        s.build_editor_links_snapshot(Some(id), effective_title, &content, true);
-                    let snap = s.build_ui_snapshot(category_id as i32);
-                    (Some(id), synced, Some(snap), Some(links), None)
-                }
-                Ok(None) => (None, None, None, None, None),
-                Err(toast) => (None, None, None, None, Some(toast)),
-            }
-        };
+            let title_raw = ui.get_editor_title().to_string();
+            let content = ui.get_editor_content().to_string();
+            let category_id = ui.get_editor_category_id().max(1) as i64;
+            let pinned = ui.get_editor_pinned();
+            let preview_mode = ui.get_editor_preview_mode();
 
-        if let Some(t) = synced_title {
-            ui.set_editor_title(SharedString::from(t));
-        }
-        if let Some(id) = saved_id {
-            ui.set_editor_note_id(id as i32);
-        }
-        if let Some(snap) = ui_snap {
-            apply_ui_snapshot(&ui, snap);
-        }
-        if let Some(links) = links_snap {
-            apply_editor_links(&ui, links, true);
-        }
-        if preview_mode && saved_id.is_some() {
-            let blocks = blocks_to_preview_data(&parse_markdown_blocks(&content));
-            ui.set_editor_preview_blocks(ModelRc::new(VecModel::from(blocks)));
-        }
-        ui.set_editor_save_state(if err_toast.is_some() { 2 } else { 0 });
-        if let Some(toast) = err_toast {
-            apply_toast(&ui, &toast_timer_ref, &state_ref, toast);
-        }
-    });
+            let (saved_id, synced_title, ui_snap, links_snap, err_toast) = {
+                let mut s = state_ref.borrow_mut();
+                if s.vault_locked || !s.editor_dirty || s.editor_edit_seq != expected_seq {
+                    ui.set_editor_save_state(0);
+                    return;
+                }
+                match s.save_editor_fields(&title_raw, &content, category_id, pinned, false) {
+                    Ok(Some((id, synced))) => {
+                        let effective_title = synced.as_deref().unwrap_or(title_raw.trim());
+                        let links = s.build_editor_links_snapshot(
+                            Some(id),
+                            effective_title,
+                            &content,
+                            true,
+                        );
+                        let snap = s.build_ui_snapshot(category_id as i32);
+                        (Some(id), synced, Some(snap), Some(links), None)
+                    }
+                    Ok(None) => (None, None, None, None, None),
+                    Err(toast) => (None, None, None, None, Some(toast)),
+                }
+            };
+
+            if let Some(t) = synced_title {
+                ui.set_editor_title(SharedString::from(t));
+            }
+            if let Some(id) = saved_id {
+                ui.set_editor_note_id(id as i32);
+            }
+            if let Some(snap) = ui_snap {
+                apply_ui_snapshot(&ui, snap);
+            }
+            if let Some(links) = links_snap {
+                apply_editor_links(&ui, links, true);
+            }
+            if preview_mode && saved_id.is_some() {
+                let blocks = blocks_to_preview_data(&parse_markdown_blocks(&content));
+                ui.set_editor_preview_blocks(ModelRc::new(VecModel::from(blocks)));
+            }
+            ui.set_editor_save_state(if err_toast.is_some() { 2 } else { 0 });
+            if let Some(toast) = err_toast {
+                apply_toast(&ui, &toast_timer_ref, &state_ref, toast);
+            }
+        },
+    );
 }
 
 fn process_pending_android_intents(
@@ -1801,7 +2252,11 @@ fn process_pending_android_intents(
             let is_de = s.is_de();
             let title = extract_shared_note_title(&shared_text, is_de);
             match s.db.as_ref() {
-                None => (None, None, Some(s.make_toast(db_unavailable_msg(is_de), true, ""))),
+                None => (
+                    None,
+                    None,
+                    Some(s.make_toast(db_unavailable_msg(is_de), true, "")),
+                ),
                 Some(db) => match db.create_note(&title, &shared_text, 1) {
                     Ok(new_id) => {
                         if let Err(msg) = s.reload_all() {
@@ -1886,6 +2341,54 @@ fn process_pending_android_intents(
         return;
     }
 
+    if let Some(open_event_id) = android_bridge::take_pending_open_event_id() {
+        if let Err(toast) = flush_editor_before_switch(ui, state, autosave_timer) {
+            apply_toast(ui, toast_timer, state, toast);
+        }
+        let (event_edit_snap, ui_snap, toast) = {
+            let mut s = state.borrow_mut();
+            let is_de = s.is_de();
+            let snap = s.build_event_edit_snapshot(Some(open_event_id));
+            if snap.id >= 0 {
+                if let Some((year, month, day)) = calendar::parse_date_ymd(&snap.event_date) {
+                    s.event_view_year = year;
+                    s.event_view_month = month;
+                    s.event_selected_year = year;
+                    s.event_selected_month = month;
+                    s.event_selected_day = day;
+                }
+                let ui_snap = s.build_ui_snapshot(ui.get_editor_category_id());
+                (Some(snap), Some(ui_snap), None)
+            } else {
+                let toast = s.make_toast(
+                    if is_de {
+                        "Termin nicht mehr vorhanden"
+                    } else {
+                        "Event is no longer available"
+                    },
+                    false,
+                    "",
+                );
+                (None, None, Some(toast))
+            }
+        };
+        ui.set_editor_open(false);
+        ui.set_task_edit_open(false);
+        ui.set_trash_open(false);
+        ui.set_cal_picker_open(false);
+        ui.set_active_tab(2);
+        if let Some(snap) = ui_snap {
+            apply_ui_snapshot(ui, snap);
+        }
+        if let Some(snap) = event_edit_snap {
+            apply_event_edit(ui, snap);
+        }
+        if let Some(toast) = toast {
+            apply_toast(ui, toast_timer, state, toast);
+        }
+        return;
+    }
+
     if let Some(action) = android_bridge::take_pending_action() {
         match action.as_str() {
             "new_note" => {
@@ -1921,9 +2424,13 @@ fn process_pending_android_intents(
                 ui.set_editor_links_expanded(false);
                 ui.set_editor_confirm_delete(false);
                 ui.set_editor_preview_mode(false);
-                ui.set_editor_preview_blocks(ModelRc::new(VecModel::from(Vec::<MarkdownBlockData>::new())));
+                ui.set_editor_preview_blocks(ModelRc::new(VecModel::from(
+                    Vec::<MarkdownBlockData>::new(),
+                )));
                 ui.set_editor_tags(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
-                ui.set_editor_outgoing_links(ModelRc::new(VecModel::from(Vec::<LinkedNoteItem>::new())));
+                ui.set_editor_outgoing_links(ModelRc::new(VecModel::from(
+                    Vec::<LinkedNoteItem>::new(),
+                )));
                 ui.set_editor_backlinks(ModelRc::new(VecModel::from(Vec::<LinkedNoteItem>::new())));
                 ui.set_can_navigate_back(false);
                 ui.set_editor_open(true);
@@ -1989,11 +2496,7 @@ fn sync_insets_and_permissions(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
     }
 }
 
-fn poll_saf_operations(
-    ui: &MainWindow,
-    state: &Rc<RefCell<AppState>>,
-    toast_timer: &Rc<Timer>,
-) {
+fn poll_saf_operations(ui: &MainWindow, state: &Rc<RefCell<AppState>>, toast_timer: &Rc<Timer>) {
     let (export_pending, import_pending) = {
         let s = state.borrow();
         (s.saf_export_pending, s.saf_import_pending)
@@ -2084,13 +2587,19 @@ fn poll_saf_operations(
                                             let snap = s.build_ui_snapshot(ed_cat);
                                             let msg = if is_de_now {
                                                 format!(
-                                                    "Importiert: {} Kategorien, {} Notizen, {} Aufgaben",
-                                                    summary.categories, summary.notes, summary.tasks
+                                                    "Importiert: {} Kategorien, {} Notizen, {} Aufgaben, {} Termine",
+                                                    summary.categories,
+                                                    summary.notes,
+                                                    summary.tasks,
+                                                    summary.events
                                                 )
                                             } else {
                                                 format!(
-                                                    "Imported: {} categories, {} notes, {} tasks",
-                                                    summary.categories, summary.notes, summary.tasks
+                                                    "Imported: {} categories, {} notes, {} tasks, {} events",
+                                                    summary.categories,
+                                                    summary.notes,
+                                                    summary.tasks,
+                                                    summary.events
                                                 )
                                             };
                                             (Some(snap), Some(draft), s.make_toast(msg, false, ""))
@@ -2376,9 +2885,13 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
             ui.set_editor_confirm_delete(false);
             ui.set_editor_focus_body_on_edit(false);
             ui.set_editor_preview_mode(false);
-            ui.set_editor_preview_blocks(ModelRc::new(VecModel::from(Vec::<MarkdownBlockData>::new())));
+            ui.set_editor_preview_blocks(ModelRc::new(VecModel::from(
+                Vec::<MarkdownBlockData>::new(),
+            )));
             ui.set_editor_tags(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
-            ui.set_editor_outgoing_links(ModelRc::new(VecModel::from(Vec::<LinkedNoteItem>::new())));
+            ui.set_editor_outgoing_links(ModelRc::new(
+                VecModel::from(Vec::<LinkedNoteItem>::new()),
+            ));
             ui.set_editor_backlinks(ModelRc::new(VecModel::from(Vec::<LinkedNoteItem>::new())));
             ui.set_can_navigate_back(false);
             ui.set_editor_save_state(0);
@@ -2496,7 +3009,8 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
                                 (None, None, Some(s.make_toast(msg, true, "")))
                             } else {
                                 if let Some(prev) = prev_id {
-                                    if prev != new_id && s.note_nav_stack.last().copied() != Some(prev)
+                                    if prev != new_id
+                                        && s.note_nav_stack.last().copied() != Some(prev)
                                     {
                                         s.note_nav_stack.push(prev);
                                     }
@@ -2689,7 +3203,9 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
             ui.set_editor_save_state(if err_toast.is_some() { 2 } else { 0 });
             if should_close {
                 ui.set_editor_preview_mode(false);
-                ui.set_editor_preview_blocks(ModelRc::new(VecModel::from(Vec::<MarkdownBlockData>::new())));
+                ui.set_editor_preview_blocks(ModelRc::new(VecModel::from(
+                    Vec::<MarkdownBlockData>::new(),
+                )));
                 ui.set_can_navigate_back(false);
                 ui.set_editor_open(false);
             }
@@ -2771,7 +3287,11 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
                         (true, None, None)
                     }
                     Some(id) => match s.db.as_ref() {
-                        None => (false, None, Some(s.make_toast(db_unavailable_msg(is_de), true, ""))),
+                        None => (
+                            false,
+                            None,
+                            Some(s.make_toast(db_unavailable_msg(is_de), true, "")),
+                        ),
                         Some(db) => match db.soft_delete_note(id) {
                             Ok(()) => {
                                 s.editing_note_id = None;
@@ -2801,7 +3321,9 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
 
             if closed {
                 ui.set_editor_preview_mode(false);
-                ui.set_editor_preview_blocks(ModelRc::new(VecModel::from(Vec::<MarkdownBlockData>::new())));
+                ui.set_editor_preview_blocks(ModelRc::new(VecModel::from(
+                    Vec::<MarkdownBlockData>::new(),
+                )));
                 ui.set_can_navigate_back(false);
                 ui.set_editor_open(false);
             }
@@ -2897,7 +3419,8 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
             }
             let Some(ui) = ui_weak.upgrade() else { return };
             let content = ui.get_editor_content().to_string();
-            let Some(updated_content) = toggle_markdown_checkbox(&content, line_idx as usize) else {
+            let Some(updated_content) = toggle_markdown_checkbox(&content, line_idx as usize)
+            else {
                 return;
             };
             ui.set_editor_content(SharedString::from(&updated_content));
@@ -2992,9 +3515,7 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
             };
             let share_body = if content.trim().is_empty() {
                 share_title.clone()
-            } else if title.is_empty()
-                || content.trim_start().starts_with(&format!("# {title}"))
-            {
+            } else if title.is_empty() || content.trim_start().starts_with(&format!("# {title}")) {
                 content
             } else {
                 format!("{title}\n\n{content}")
@@ -3400,9 +3921,7 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
                 let is_de = s.is_de();
                 let res = match s.db.as_ref() {
                     None => Err(s.make_toast(db_unavailable_msg(is_de), true, "")),
-                    Some(db) => db
-                        .clear_completed_tasks()
-                        .map_err(|e| s.make_err_toast(&e)),
+                    Some(db) => db.clear_completed_tasks().map_err(|e| s.make_err_toast(&e)),
                 };
                 match res {
                     Err(et) => (None, et),
@@ -3538,7 +4057,12 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
 
             let cal_snap = {
                 let mut s = state.borrow_mut();
-                s.take_cal_snapshot(CalendarTarget::TaskEdit, &cur_due_label, cur_lead, cur_alarm);
+                s.take_cal_snapshot(
+                    CalendarTarget::TaskEdit,
+                    &cur_due_label,
+                    cur_lead,
+                    cur_alarm,
+                );
                 s.cal_target = CalendarTarget::TaskEdit;
                 s.cal_selection_cleared = false;
 
@@ -3617,8 +4141,8 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
                 } else {
                     let due_date = s.task_edit_due_date.clone();
                     let due_time = s.task_edit_due_time.clone();
-                    let parsed_due = calendar::parse_date_ymd(&due_date)
-                        .zip(calendar::parse_time_hm(&due_time));
+                    let parsed_due =
+                        calendar::parse_date_ymd(&due_date).zip(calendar::parse_time_hm(&due_time));
 
                     if lead_min >= 0 && parsed_due.is_none() {
                         let msg = if is_de {
@@ -3652,17 +4176,8 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
                             None => Err(s.make_toast(db_unavailable_msg(is_de), true, "")),
                             Some(db) => db
                                 .update_task(
-                                    task_id,
-                                    &trimmed,
-                                    prio,
-                                    &due_label,
-                                    cat_id,
-                                    &due_date,
-                                    &due_time,
-                                    lead_min,
-                                    recurrence,
-                                    recur_days,
-                                    is_alarm,
+                                    task_id, &trimmed, prio, &due_label, cat_id, &due_date,
+                                    &due_time, lead_min, recurrence, recur_days, is_alarm,
                                 )
                                 .map_err(|e| s.make_err_toast(&e)),
                         };
@@ -3728,6 +4243,213 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
                 apply_ui_snapshot(&ui, snap);
             }
             apply_toast(&ui, &toast_timer, &state, toast);
+        });
+    }
+
+    // ---- Event callbacks ----
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        ui.on_event_prev_month(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let snap = {
+                let mut s = state.borrow_mut();
+                s.move_event_month(-1);
+                s.build_ui_snapshot(ui.get_editor_category_id())
+            };
+            apply_ui_snapshot(&ui, snap);
+        });
+    }
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        ui.on_event_next_month(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let snap = {
+                let mut s = state.borrow_mut();
+                s.move_event_month(1);
+                s.build_ui_snapshot(ui.get_editor_category_id())
+            };
+            apply_ui_snapshot(&ui, snap);
+        });
+    }
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        ui.on_event_select_day(move |day| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let snap = {
+                let mut s = state.borrow_mut();
+                s.select_event_day(day);
+                s.build_ui_snapshot(ui.get_editor_category_id())
+            };
+            apply_ui_snapshot(&ui, snap);
+        });
+    }
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        ui.on_open_new_event(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let snap = state.borrow().build_event_edit_snapshot(None);
+            apply_event_edit(&ui, snap);
+        });
+    }
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        let toast_timer = toast_timer.clone();
+        ui.on_open_event(move |event_id| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let edit = state
+                .borrow()
+                .build_event_edit_snapshot(Some(event_id as i64));
+            if edit.id < 0 {
+                let is_de = state.borrow().is_de();
+                let toast = state.borrow_mut().make_toast(
+                    if is_de {
+                        "Termin nicht gefunden"
+                    } else {
+                        "Event not found"
+                    },
+                    true,
+                    "",
+                );
+                apply_toast(&ui, &toast_timer, &state, toast);
+                return;
+            }
+            apply_event_edit(&ui, edit);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_close_event(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_event_editor_open(false);
+                ui.set_delete_event_confirm_open(false);
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        let toast_timer = toast_timer.clone();
+        ui.on_save_event(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let event_id = (ui.get_event_edit_id() >= 0).then_some(ui.get_event_edit_id() as i64);
+            let title = ui.get_event_edit_title().to_string();
+            let date = ui.get_event_edit_date().to_string();
+            let time = ui.get_event_edit_time().to_string();
+            let category_id = ui.get_event_edit_category_id() as i64;
+            let lead = ui.get_event_edit_lead_min();
+            let ed_cat = ui.get_editor_category_id();
+            let (snap, toast, saved) = {
+                let mut s = state.borrow_mut();
+                let is_de = s.is_de();
+                match s.save_event_fields(event_id, &title, &date, &time, category_id, lead) {
+                    Ok((_, reminder)) => {
+                        let snap = s.build_ui_snapshot(ed_cat);
+                        let toast = if reminder == Some(false) {
+                            s.make_toast(reminder_not_scheduled_msg(is_de), true, "")
+                        } else {
+                            s.make_toast(
+                                if is_de {
+                                    "Termin gespeichert"
+                                } else {
+                                    "Event saved"
+                                },
+                                false,
+                                "",
+                            )
+                        };
+                        (Some(snap), toast, true)
+                    }
+                    Err(toast) => (None, toast, false),
+                }
+            };
+            if saved {
+                ui.set_event_editor_open(false);
+                ui.set_delete_event_confirm_open(false);
+            }
+            if let Some(snap) = snap {
+                apply_ui_snapshot(&ui, snap);
+            }
+            apply_toast(&ui, &toast_timer, &state, toast);
+        });
+    }
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        let toast_timer = toast_timer.clone();
+        ui.on_delete_event(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let event_id = ui.get_event_edit_id() as i64;
+            if event_id < 0 {
+                return;
+            }
+            let ed_cat = ui.get_editor_category_id();
+            let (snap, toast) = {
+                let mut s = state.borrow_mut();
+                let is_de = s.is_de();
+                match s.delete_event_fields(event_id) {
+                    Ok(()) => {
+                        s.pending_undo = Some(UndoAction::RestoreEvent(event_id));
+                        let snap = s.build_ui_snapshot(ed_cat);
+                        let toast = s.make_toast(
+                            if is_de {
+                                "Termin gelöscht"
+                            } else {
+                                "Event deleted"
+                            },
+                            false,
+                            if is_de { "Rückgängig" } else { "Undo" },
+                        );
+                        (Some(snap), toast)
+                    }
+                    Err(toast) => (None, toast),
+                }
+            };
+            ui.set_event_editor_open(false);
+            ui.set_delete_event_confirm_open(false);
+            if let Some(snap) = snap {
+                apply_ui_snapshot(&ui, snap);
+            }
+            apply_toast(&ui, &toast_timer, &state, toast);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_event_adjust_date(move |delta| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let shifted = shift_event_date(&ui.get_event_edit_date(), delta);
+            ui.set_event_edit_date(SharedString::from(shifted));
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_event_adjust_time(move |delta| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let shifted = shift_event_time(&ui.get_event_edit_time(), delta);
+            ui.set_event_edit_time(SharedString::from(shifted));
+        });
+    }
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        ui.on_event_select_category(move |category_id| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let (name, color) = state.borrow().category_meta(category_id as i64);
+            ui.set_event_edit_category_id(category_id);
+            ui.set_event_edit_category_name(SharedString::from(name));
+            ui.set_event_edit_category_color(color);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_event_set_lead(move |lead| {
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_event_edit_lead_min(lead);
+            }
         });
     }
 
@@ -3843,7 +4565,10 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
                 if s.cal_selection_cleared || s.cal_sel_day <= 0 {
                     s.cal_sel_year = s.cal_view_year;
                     s.cal_sel_month = s.cal_view_month;
-                    s.cal_sel_day = now.2.clamp(1, calendar::days_in_month(s.cal_view_year, s.cal_view_month));
+                    s.cal_sel_day = now.2.clamp(
+                        1,
+                        calendar::days_in_month(s.cal_view_year, s.cal_view_month),
+                    );
                     s.cal_selection_cleared = false;
                 }
                 s.build_calendar_snapshot(now)
@@ -3864,7 +4589,10 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
                 if s.cal_selection_cleared || s.cal_sel_day <= 0 {
                     s.cal_sel_year = s.cal_view_year;
                     s.cal_sel_month = s.cal_view_month;
-                    s.cal_sel_day = now.2.clamp(1, calendar::days_in_month(s.cal_view_year, s.cal_view_month));
+                    s.cal_sel_day = now.2.clamp(
+                        1,
+                        calendar::days_in_month(s.cal_view_year, s.cal_view_month),
+                    );
                     s.cal_selection_cleared = false;
                 }
                 s.build_calendar_snapshot(now)
@@ -3969,7 +4697,11 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
                             s.task_edit_due_date = d.clone();
                             s.task_edit_due_time = t;
                             s.task_edit_due_label_raw = d;
-                            let alarm_off = if s.cal_lead_min < 0 { Some(false) } else { None };
+                            let alarm_off = if s.cal_lead_min < 0 {
+                                Some(false)
+                            } else {
+                                None
+                            };
                             (short, s.cal_lead_min, alarm_off)
                         };
                         (s.build_calendar_snapshot(now), Some(upd))
@@ -4062,7 +4794,9 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
             let is_de = s.is_de();
             let save_res = match s.db.as_ref() {
                 None => Err(s.make_toast(db_unavailable_msg(is_de), true, "")),
-                Some(db) => db.save_settings(&s.settings).map_err(|e| s.make_err_toast(&e)),
+                Some(db) => db
+                    .save_settings(&s.settings)
+                    .map_err(|e| s.make_err_toast(&e)),
             };
             if let Err(et) = save_res {
                 rollback(&mut s.settings);
@@ -4138,7 +4872,9 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
                 let is_de = s.is_de();
                 let save_res = match s.db.as_ref() {
                     None => Err(s.make_toast(db_unavailable_msg(is_de), true, "")),
-                    Some(db) => db.save_settings(&s.settings).map_err(|e| s.make_err_toast(&e)),
+                    Some(db) => db
+                        .save_settings(&s.settings)
+                        .map_err(|e| s.make_err_toast(&e)),
                 };
                 if let Err(et) = save_res {
                     s.settings.language_index = prev_lang;
@@ -4194,7 +4930,9 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
                     s.settings.vault_name = trimmed;
                     let save_res = match s.db.as_ref() {
                         None => Err(s.make_toast(db_unavailable_msg(is_de), true, "")),
-                        Some(db) => db.save_settings(&s.settings).map_err(|e| s.make_err_toast(&e)),
+                        Some(db) => db
+                            .save_settings(&s.settings)
+                            .map_err(|e| s.make_err_toast(&e)),
                     };
                     match save_res {
                         Err(et) => {
@@ -4256,7 +4994,9 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
                 } else {
                     let add_res = match s.db.as_ref() {
                         None => Err(s.make_toast(db_unavailable_msg(is_de), true, "")),
-                        Some(db) => db.add_category(&trimmed, hex).map_err(|e| s.make_err_toast(&e)),
+                        Some(db) => db
+                            .add_category(&trimmed, hex)
+                            .map_err(|e| s.make_err_toast(&e)),
                     };
                     match add_res {
                         Err(et) => (false, None, et),
@@ -4295,7 +5035,11 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
             let Some(ui) = ui_weak.upgrade() else { return };
             let reset_new_task_cat = ui.get_new_task_category_id() == cat_id;
             let reset_ed_cat = ui.get_editor_category_id() == cat_id;
-            let ed_cat = if reset_ed_cat { 1 } else { ui.get_editor_category_id() };
+            let ed_cat = if reset_ed_cat {
+                1
+            } else {
+                ui.get_editor_category_id()
+            };
 
             let (reset_note_filter, reset_task_filter, ui_snap, toast) = {
                 let mut s = state.borrow_mut();
@@ -4398,9 +5142,10 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
                 let res: Result<Option<ToastRequest>, ToastRequest> = match s.db.as_ref() {
                     None => Err(s.make_toast(db_unavailable_msg(is_de), true, "")),
                     Some(db) => match action {
-                        UndoAction::RestoreNote(id) => {
-                            db.restore_note(id).map(|()| None).map_err(|e| s.make_err_toast(&e))
-                        }
+                        UndoAction::RestoreNote(id) => db
+                            .restore_note(id)
+                            .map(|()| None)
+                            .map_err(|e| s.make_err_toast(&e)),
                         UndoAction::RestoreTask(id) => {
                             if let Err(e) = db.restore_task(id) {
                                 Err(s.make_err_toast(&e))
@@ -4422,6 +5167,10 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
                                 Ok(None)
                             }
                         }
+                        UndoAction::RestoreEvent(id) => db
+                            .restore_event(id)
+                            .map(|()| None)
+                            .map_err(|e| s.make_err_toast(&e)),
                     },
                 };
 
@@ -4513,8 +5262,11 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
         let state = state.clone();
         let ui_weak = ui.as_weak();
         let toast_timer = toast_timer.clone();
-        ui.on_restore_trash_item(move |is_note, id| {
+        ui.on_restore_trash_item(move |kind, id| {
             let Some(ui) = ui_weak.upgrade() else { return };
+            if !(0..=2).contains(&kind) {
+                return;
+            }
             let ed_cat = ui.get_editor_category_id();
             let item_id = id as i64;
 
@@ -4523,13 +5275,11 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
                 let is_de = s.is_de();
                 let res = match s.db.as_ref() {
                     None => Err(s.make_toast(db_unavailable_msg(is_de), true, "")),
-                    Some(db) => {
-                        if is_note {
-                            db.restore_note(item_id).map_err(|e| s.make_err_toast(&e))
-                        } else {
-                            db.restore_task(item_id).map_err(|e| s.make_err_toast(&e))
-                        }
-                    }
+                    Some(db) => match kind {
+                        0 => db.restore_note(item_id).map_err(|e| s.make_err_toast(&e)),
+                        1 => db.restore_task(item_id).map_err(|e| s.make_err_toast(&e)),
+                        _ => db.restore_event(item_id).map_err(|e| s.make_err_toast(&e)),
+                    },
                 };
                 match res {
                     Err(et) => (None, None, et),
@@ -4538,14 +5288,29 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
                             (None, None, s.make_toast(msg, true, ""))
                         } else {
                             let mut reminder_failed = false;
-                            if !is_note {
-                                if let Some(task) =
-                                    s.tasks.iter().find(|t| t.id == item_id).cloned()
-                                {
-                                    if s.schedule_task_reminder_if_needed(&task) == Some(false) {
-                                        reminder_failed = true;
+                            match kind {
+                                1 => {
+                                    if let Some(task) =
+                                        s.tasks.iter().find(|t| t.id == item_id).cloned()
+                                    {
+                                        if s.schedule_task_reminder_if_needed(&task) == Some(false)
+                                        {
+                                            reminder_failed = true;
+                                        }
                                     }
                                 }
+                                2 => {
+                                    if let Some(event) =
+                                        s.events.iter().find(|event| event.id == item_id).cloned()
+                                    {
+                                        if s.schedule_event_reminder_if_needed(&event)
+                                            == Some(false)
+                                        {
+                                            reminder_failed = true;
+                                        }
+                                    }
+                                }
+                                _ => {}
                             }
                             let snap = s.build_ui_snapshot(ed_cat);
                             let ts = s.build_trash_snapshot().ok();
@@ -4582,8 +5347,11 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
         let state = state.clone();
         let ui_weak = ui.as_weak();
         let toast_timer = toast_timer.clone();
-        ui.on_purge_trash_item(move |is_note, id| {
+        ui.on_purge_trash_item(move |kind, id| {
             let Some(ui) = ui_weak.upgrade() else { return };
+            if !(0..=2).contains(&kind) {
+                return;
+            }
             let ed_cat = ui.get_editor_category_id();
             let item_id = id as i64;
 
@@ -4592,14 +5360,17 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
                 let is_de = s.is_de();
                 let res = match s.db.as_ref() {
                     None => Err(s.make_toast(db_unavailable_msg(is_de), true, "")),
-                    Some(db) => {
-                        if is_note {
-                            db.purge_note(item_id).map_err(|e| s.make_err_toast(&e))
-                        } else {
+                    Some(db) => match kind {
+                        0 => db.purge_note(item_id).map_err(|e| s.make_err_toast(&e)),
+                        1 => {
                             android_bridge::cancel_reminder(item_id);
                             db.purge_task(item_id).map_err(|e| s.make_err_toast(&e))
                         }
-                    }
+                        _ => {
+                            android_bridge::cancel_event_reminder(item_id);
+                            db.purge_event(item_id).map_err(|e| s.make_err_toast(&e))
+                        }
+                    },
                 };
                 match res {
                     Err(et) => (None, None, et),
@@ -4653,16 +5424,21 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
                                 android_bridge::cancel_reminder(dt.id);
                             }
                         }
+                        if let Ok(deleted_events) = db.list_deleted_events() {
+                            for event in deleted_events {
+                                android_bridge::cancel_event_reminder(event.id);
+                            }
+                        }
                         db.empty_trash().map_err(|e| s.make_err_toast(&e))
                     }
                 };
                 match res {
                     Err(et) => (None, None, et),
-                    Ok((n_cnt, t_cnt)) => {
+                    Ok((n_cnt, t_cnt, e_cnt)) => {
                         if let Err(msg) = s.reload_all() {
                             (None, None, s.make_toast(msg, true, ""))
                         } else {
-                            let total = n_cnt + t_cnt;
+                            let total = n_cnt + t_cnt + e_cnt;
                             let snap = s.build_ui_snapshot(ed_cat);
                             let ts = TrashUiSnapshot {
                                 items: Vec::new(),
@@ -4757,11 +5533,10 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
             let (ui_snap, err_toast) = {
                 let mut s = state.borrow_mut();
                 let is_de = s.is_de();
-                let has_lock = s
-                    .db
-                    .as_ref()
-                    .and_then(|db| db.has_vault_lock().ok())
-                    .unwrap_or(false);
+                let has_lock =
+                    s.db.as_ref()
+                        .and_then(|db| db.has_vault_lock().ok())
+                        .unwrap_or(false);
                 if !has_lock {
                     let msg = if is_de {
                         "Bitte zuerst ein Passwort festlegen"
@@ -4790,9 +5565,13 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
             ui.set_editor_title(SharedString::from(""));
             ui.set_editor_content(SharedString::from(""));
             ui.set_editor_preview_mode(false);
-            ui.set_editor_preview_blocks(ModelRc::new(VecModel::from(Vec::<MarkdownBlockData>::new())));
+            ui.set_editor_preview_blocks(ModelRc::new(VecModel::from(
+                Vec::<MarkdownBlockData>::new(),
+            )));
             ui.set_editor_tags(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
-            ui.set_editor_outgoing_links(ModelRc::new(VecModel::from(Vec::<LinkedNoteItem>::new())));
+            ui.set_editor_outgoing_links(ModelRc::new(
+                VecModel::from(Vec::<LinkedNoteItem>::new()),
+            ));
             ui.set_editor_backlinks(ModelRc::new(VecModel::from(Vec::<LinkedNoteItem>::new())));
             ui.set_can_navigate_back(false);
             ui.set_task_edit_open(false);
@@ -4820,9 +5599,7 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
                 let is_de = s.is_de();
                 let res = match s.db.as_mut() {
                     None => Err(s.make_toast(db_unavailable_msg(is_de), true, "")),
-                    Some(db) => db
-                        .enable_vault_lock(&pw)
-                        .map_err(|e| s.make_err_toast(&e)),
+                    Some(db) => db.enable_vault_lock(&pw).map_err(|e| s.make_err_toast(&e)),
                 };
                 match res {
                     Err(et) => (None, et),
@@ -4900,9 +5677,7 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
                 let is_de = s.is_de();
                 let res = match s.db.as_mut() {
                     None => Err(s.make_toast(db_unavailable_msg(is_de), true, "")),
-                    Some(db) => db
-                        .disable_vault_lock(&pw)
-                        .map_err(|e| s.make_err_toast(&e)),
+                    Some(db) => db.disable_vault_lock(&pw).map_err(|e| s.make_err_toast(&e)),
                 };
                 match res {
                     Err(et) => (None, et),
@@ -4943,7 +5718,10 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
                 let mut s = state.borrow_mut();
                 let is_de = s.is_de();
                 match s.db.as_ref() {
-                    None => (None, Some(s.make_toast(db_unavailable_msg(is_de), true, ""))),
+                    None => (
+                        None,
+                        Some(s.make_toast(db_unavailable_msg(is_de), true, "")),
+                    ),
                     Some(db) => match db.export_vault_json() {
                         Ok(json) => {
                             let filename = format!("vaultnotes-backup-{y:04}-{m:02}-{d:02}.json");
@@ -5115,7 +5893,13 @@ mod tests {
 
         // Editing content with empty title saves fallback title and returns it for UI sync
         let res = s
-            .save_editor_fields("  ", "Body with #rust and [[Daily Planning]]", 1, false, false)
+            .save_editor_fields(
+                "  ",
+                "Body with #rust and [[Daily Planning]]",
+                1,
+                false,
+                false,
+            )
             .unwrap()
             .unwrap();
         assert_eq!(res.1, Some("Untitled Note".to_string()));
@@ -5207,14 +5991,130 @@ mod tests {
         assert!(te.is_alarm);
         assert_eq!(te.lead_min, 5);
 
-        let (done, next_id) = s
-            .db
-            .as_ref()
-            .unwrap()
-            .complete_task_and_recur_from_date(tid, "2026-11-21")
-            .unwrap();
+        let (done, next_id) =
+            s.db.as_ref()
+                .unwrap()
+                .complete_task_and_recur_from_date(tid, "2026-11-21")
+                .unwrap();
         assert!(done);
         assert!(next_id.is_some());
+    }
+
+    #[test]
+    fn test_event_month_snapshot_and_navigation() {
+        let db = VaultDb::open_in_memory().unwrap();
+        db.add_event("Afternoon", "2026-12-03", "14:00", 2, -1)
+            .unwrap();
+        db.add_event("Morning", "2026-12-03", "09:30", 1, 10)
+            .unwrap();
+        db.add_event("Later", "2026-12-20", "11:00", 3, 0).unwrap();
+
+        let mut s = AppState::new(Some(db));
+        s.reload_all().unwrap();
+        s.settings.language_index = 1;
+        s.event_view_year = 2026;
+        s.event_view_month = 12;
+        s.event_selected_year = 2026;
+        s.event_selected_month = 12;
+        s.event_selected_day = 3;
+
+        let snap = s.build_ui_snapshot(1);
+        assert_eq!(snap.events.month_label, "Dezember 2026");
+        assert_eq!(snap.events.month_event_count, 3);
+        assert_eq!(snap.events.today_event_count, 0);
+        assert_eq!(snap.events.selected_date_label, "Do, 03.12.2026");
+        assert_eq!(snap.events.selected_events.len(), 2);
+        assert_eq!(snap.events.selected_events[0].title, "Morning");
+        assert_eq!(snap.events.selected_events[0].time, "09:30");
+        assert_eq!(snap.events.selected_events[0].category_name, "Allgemein");
+        assert_eq!(snap.events.selected_events[0].reminder_label, "🔔 -10m");
+        assert_eq!(snap.events.selected_events[1].category_name, "Arbeit");
+        assert_eq!(
+            snap.events
+                .days
+                .iter()
+                .find(|day| day.in_month && day.day == 3)
+                .unwrap()
+                .event_count,
+            2
+        );
+
+        s.move_event_month(1);
+        assert_eq!((s.event_view_year, s.event_view_month), (2027, 1));
+        assert_eq!(s.event_selected_day, 1);
+        s.select_event_day(20);
+        let snap = s.build_ui_snapshot(1);
+        assert_eq!(snap.events.month_event_count, 0);
+        assert!(snap.events.selected_events.is_empty());
+    }
+
+    #[test]
+    fn test_event_editor_save_update_and_delete() {
+        let db = VaultDb::open_in_memory().unwrap();
+        let mut settings = db.load_settings().unwrap();
+        settings.language_index = 1;
+        db.save_settings(&settings).unwrap();
+        let mut s = AppState::new(Some(db));
+        s.reload_all().unwrap();
+        s.event_selected_year = 2026;
+        s.event_selected_month = 12;
+        s.event_selected_day = 3;
+
+        let draft = s.build_event_edit_snapshot(None);
+        assert_eq!(draft.id, -1);
+        assert_eq!(draft.event_date, "2026-12-03");
+        assert_eq!(draft.event_time, "09:00");
+        assert_eq!(draft.category_id, 1);
+        assert_eq!(draft.remind_lead_min, -1);
+
+        let (id, reminder) = s
+            .save_event_fields(None, "Planning", "2026-12-03", "09:30", 2, -1)
+            .unwrap();
+        assert!(reminder.is_none());
+        assert_eq!(s.events.len(), 1);
+        assert_eq!(s.event_selected_day, 3);
+
+        let edit = s.build_event_edit_snapshot(Some(id));
+        assert_eq!(edit.title, "Planning");
+        assert_eq!(edit.category_name, "Arbeit");
+        let (same_id, reminder) = s
+            .save_event_fields(Some(id), "Planning updated", "2026-12-04", "10:15", 3, 10)
+            .unwrap();
+        assert_eq!(same_id, id);
+        assert_eq!(reminder, Some(false));
+        assert_eq!(s.events[0].title, "Planning updated");
+        assert_eq!(s.event_selected_day, 4);
+
+        s.delete_event_fields(id).unwrap();
+        assert!(s.events.is_empty());
+        assert_eq!(s.deleted_events_count, 1);
+    }
+
+    #[test]
+    fn test_event_date_and_time_adjustment() {
+        assert_eq!(shift_event_date("2026-12-31", 1), "2027-01-01");
+        assert_eq!(shift_event_date("2026-03-01", -1), "2026-02-28");
+        assert_eq!(shift_event_date("invalid", 1), "invalid");
+        assert_eq!(shift_event_time("23:45", 30), "00:15");
+        assert_eq!(shift_event_time("00:10", -15), "23:55");
+        assert_eq!(shift_event_time("invalid", 15), "invalid");
+    }
+
+    #[test]
+    fn test_trash_snapshot_includes_events() {
+        let db = VaultDb::open_in_memory().unwrap();
+        let event_id = db
+            .add_event("Trashed event", "2026-12-08", "13:00", 2, -1)
+            .unwrap();
+        db.delete_event(event_id).unwrap();
+        let mut s = AppState::new(Some(db));
+        s.reload_all().unwrap();
+
+        let trash = s.build_trash_snapshot().unwrap();
+        assert_eq!(trash.count, 1);
+        assert!(trash.items[0].is_event);
+        assert!(!trash.items[0].is_note);
+        assert_eq!(trash.items[0].title, "Trashed event");
     }
 
     #[test]
@@ -5260,7 +6160,11 @@ mod tests {
         assert!(snap.visible_notes_count >= 1);
         assert_eq!(snap.selected_task_category_name, "Work");
 
-        s2.db.as_ref().unwrap().soft_delete_note(first_note_id).unwrap();
+        s2.db
+            .as_ref()
+            .unwrap()
+            .soft_delete_note(first_note_id)
+            .unwrap();
         s2.reload_all().unwrap();
         assert_eq!(s2.deleted_notes_count, 1);
         let trash = s2.build_trash_snapshot().unwrap();
@@ -5268,7 +6172,11 @@ mod tests {
         assert!(trash.items[0].is_note);
 
         // Vault lock hides decrypted state on startup until unlocked
-        s2.db.as_mut().unwrap().enable_vault_lock("secret123").unwrap();
+        s2.db
+            .as_mut()
+            .unwrap()
+            .enable_vault_lock("secret123")
+            .unwrap();
         s2.db.as_mut().unwrap().lock_vault();
         let mut locked_state = AppState::new(s2.db.take());
         locked_state.load_startup_state().unwrap();
@@ -5277,7 +6185,12 @@ mod tests {
         assert!(locked_state.notes.is_empty());
         assert!(locked_state.tasks.is_empty());
 
-        locked_state.db.as_mut().unwrap().unlock_vault("secret123").unwrap();
+        locked_state
+            .db
+            .as_mut()
+            .unwrap()
+            .unlock_vault("secret123")
+            .unwrap();
         locked_state.reload_all().unwrap();
         assert!(!locked_state.vault_locked);
         assert!(!locked_state.notes.is_empty());
@@ -5293,7 +6206,9 @@ mod tests {
                 1,
             )
             .unwrap();
-        let stub_id = db.create_note("Neues Thema", "# Neues Thema\n\n", 1).unwrap();
+        let stub_id = db
+            .create_note("Neues Thema", "# Neues Thema\n\n", 1)
+            .unwrap();
 
         let mut s = AppState::new(Some(db));
         s.reload_all().unwrap();

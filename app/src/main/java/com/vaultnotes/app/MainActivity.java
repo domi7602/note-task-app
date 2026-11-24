@@ -52,6 +52,7 @@ public class MainActivity extends NativeActivity {
     private final Object pendingLock = new Object();
     private String pendingSharedText = null;
     private long pendingOpenTaskId = -1L;
+    private long pendingOpenEventId = -1L;
     private String pendingAction = null;
 
     private final Object safLock = new Object();
@@ -350,7 +351,20 @@ public class MainActivity extends NativeActivity {
             return;
         }
 
-        if (intent.hasExtra(ReminderReceiver.EXTRA_TASK_ID)) {
+        int reminderKind = intent.getIntExtra(
+                ReminderReceiver.EXTRA_REMINDER_KIND,
+                ReminderReceiver.REMINDER_KIND_TASK
+        );
+        if (reminderKind == ReminderReceiver.REMINDER_KIND_EVENT) {
+            long eventId = intent.getLongExtra(ReminderReceiver.EXTRA_EVENT_ID, -1L);
+            intent.removeExtra(ReminderReceiver.EXTRA_EVENT_ID);
+            intent.removeExtra(ReminderReceiver.EXTRA_REMINDER_KIND);
+            if (eventId >= 0) {
+                synchronized (pendingLock) {
+                    pendingOpenEventId = eventId;
+                }
+            }
+        } else if (intent.hasExtra(ReminderReceiver.EXTRA_TASK_ID)) {
             long taskId = intent.getLongExtra(ReminderReceiver.EXTRA_TASK_ID, -1L);
             intent.removeExtra(ReminderReceiver.EXTRA_TASK_ID);
             if (taskId >= 0) {
@@ -408,6 +422,14 @@ public class MainActivity extends NativeActivity {
         synchronized (pendingLock) {
             long id = pendingOpenTaskId;
             pendingOpenTaskId = -1L;
+            return id;
+        }
+    }
+
+    public long takePendingOpenEventId() {
+        synchronized (pendingLock) {
+            long id = pendingOpenEventId;
+            pendingOpenEventId = -1L;
             return id;
         }
     }
@@ -698,6 +720,70 @@ public class MainActivity extends NativeActivity {
         }
     }
 
+    /**
+     * Plant eine normale Terminerinnerung. Events erhalten weder AlarmClock noch
+     * Persistent-Alarm; vergangene Termine werden wie Aufgaben verworfen.
+     */
+    public boolean scheduleEventReminder(
+            long eventId,
+            String title,
+            int year,
+            int month,
+            int day,
+            int hour,
+            int minute,
+            int leadMinutes,
+            boolean isDe
+    ) {
+        if (eventId < 0) return false;
+        try {
+            Calendar cal = Calendar.getInstance();
+            cal.set(Calendar.YEAR, year);
+            cal.set(Calendar.MONTH, month - 1);
+            cal.set(Calendar.DAY_OF_MONTH, day);
+            cal.set(Calendar.HOUR_OF_DAY, hour);
+            cal.set(Calendar.MINUTE, minute);
+            cal.set(Calendar.SECOND, 0);
+            cal.set(Calendar.MILLISECOND, 0);
+
+            long eventMillis = cal.getTimeInMillis();
+            long now = System.currentTimeMillis();
+            int safeLead = Math.max(0, leadMinutes);
+            long triggerMillis = eventMillis - (safeLead * 60_000L);
+
+            if (eventMillis <= now) {
+                Log.w("VaultNotes", "Event time is in the past; skipping schedule for event " + eventId);
+                ReminderReceiver.removeScheduledEvent(this, eventId);
+                return false;
+            }
+            if (triggerMillis <= now) {
+                triggerMillis = now + 3_000L;
+            }
+
+            boolean ok = scheduleEventTrigger(this, triggerMillis, eventId, title, safeLead, isDe);
+            if (ok) {
+                ReminderReceiver.saveScheduledEvent(
+                        this,
+                        eventId,
+                        title,
+                        year,
+                        month,
+                        day,
+                        hour,
+                        minute,
+                        safeLead,
+                        isDe,
+                        triggerMillis,
+                        eventMillis
+                );
+            }
+            return ok;
+        } catch (Exception e) {
+            Log.e("VaultNotes", "Failed to schedule event reminder for event " + eventId, e);
+            return false;
+        }
+    }
+
     public static boolean scheduleTrigger(
             Context context,
             long triggerMillis,
@@ -748,6 +834,47 @@ public class MainActivity extends NativeActivity {
         }
     }
 
+    static boolean scheduleEventTrigger(
+            Context context,
+            long triggerMillis,
+            long eventId,
+            String title,
+            int leadMinutes,
+            boolean isDe
+    ) {
+        try {
+            AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+            if (am == null) return false;
+
+            PendingIntent pi = buildEventReminderPendingIntent(
+                    context,
+                    eventId,
+                    title,
+                    leadMinutes,
+                    isDe,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+            );
+            if (pi == null) return false;
+
+            boolean canExact = true;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                canExact = am.canScheduleExactAlarms();
+            }
+
+            if (canExact) {
+                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerMillis, pi);
+            } else {
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerMillis, pi);
+            }
+            Log.i("VaultNotes", "Scheduled event reminder for event " + eventId + " at " + triggerMillis
+                    + " (exact=" + canExact + ")");
+            return true;
+        } catch (Exception e) {
+            Log.e("VaultNotes", "Failed to schedule event trigger for event " + eventId, e);
+            return false;
+        }
+    }
+
     public void cancelReminder(long taskId) {
         try {
             AlarmManager am = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
@@ -783,6 +910,35 @@ public class MainActivity extends NativeActivity {
         }
     }
 
+    public void cancelEventReminder(long eventId) {
+        if (eventId < 0) return;
+        try {
+            AlarmManager am = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
+            if (am != null) {
+                PendingIntent pi = buildEventReminderPendingIntent(
+                        this,
+                        eventId,
+                        "",
+                        0,
+                        true,
+                        PendingIntent.FLAG_NO_CREATE | PendingIntent.FLAG_IMMUTABLE
+                );
+                if (pi != null) {
+                    am.cancel(pi);
+                    pi.cancel();
+                }
+            }
+            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) {
+                nm.cancel(ReminderReceiver.eventScopedId(ReminderReceiver.KIND_REMINDER_NOTIF, eventId));
+            }
+            ReminderReceiver.removeScheduledEvent(this, eventId);
+            Log.i("VaultNotes", "Cancelled reminder for event " + eventId);
+        } catch (Exception e) {
+            Log.e("VaultNotes", "Failed to cancel reminder for event " + eventId, e);
+        }
+    }
+
     public static PendingIntent buildReminderPendingIntent(
             Context context,
             long taskId,
@@ -800,6 +956,26 @@ public class MainActivity extends NativeActivity {
         intent.putExtra(ReminderReceiver.EXTRA_IS_DE, isDe);
         intent.putExtra(ReminderReceiver.EXTRA_IS_ALARM, isAlarm);
         int requestCode = ReminderReceiver.scopedId(ReminderReceiver.KIND_ALARM_TRIGGER, taskId);
+        return PendingIntent.getBroadcast(context, requestCode, intent, flags);
+    }
+
+    private static PendingIntent buildEventReminderPendingIntent(
+            Context context,
+            long eventId,
+            String title,
+            int leadMinutes,
+            boolean isDe,
+            int flags
+    ) {
+        Intent intent = new Intent(context, ReminderReceiver.class);
+        intent.setData(Uri.parse("vaultnotes://event-reminder/" + eventId));
+        intent.putExtra(ReminderReceiver.EXTRA_REMINDER_KIND, ReminderReceiver.REMINDER_KIND_EVENT);
+        intent.putExtra(ReminderReceiver.EXTRA_EVENT_ID, eventId);
+        intent.putExtra(ReminderReceiver.EXTRA_TITLE, title);
+        intent.putExtra(ReminderReceiver.EXTRA_LEAD_MIN, leadMinutes);
+        intent.putExtra(ReminderReceiver.EXTRA_IS_DE, isDe);
+        intent.putExtra(ReminderReceiver.EXTRA_IS_ALARM, false);
+        int requestCode = ReminderReceiver.eventScopedId(ReminderReceiver.KIND_EVENT_TRIGGER, eventId);
         return PendingIntent.getBroadcast(context, requestCode, intent, flags);
     }
 

@@ -1,7 +1,7 @@
 use crate::calendar;
 use crate::crypto::{CryptoError, VaultCrypto};
 use crate::models::{
-    AppSettings, Category, ImportSummary, Note, PendingReminder, Priority, TaskItem,
+    AppSettings, Category, EventItem, ImportSummary, Note, PendingReminder, Priority, TaskItem,
     TaskRecurrence, VaultBackup,
 };
 use crate::vault::{extract_tags, extract_wikilinks, find_backlinks};
@@ -11,7 +11,7 @@ use std::fmt;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const LATEST_SCHEMA_VERSION: i64 = 4;
+const LATEST_SCHEMA_VERSION: i64 = 5;
 
 #[derive(Debug)]
 pub enum VaultError {
@@ -348,11 +348,10 @@ impl VaultDb {
                 ",
             )?;
 
-            let has_cat_1: i64 = tx.query_row(
-                "SELECT COUNT(*) FROM categories WHERE id = 1",
-                [],
-                |r| r.get(0),
-            )?;
+            let has_cat_1: i64 =
+                tx.query_row("SELECT COUNT(*) FROM categories WHERE id = 1", [], |r| {
+                    r.get(0)
+                })?;
             if has_cat_1 > 0 {
                 tx.execute(
                     "UPDATE notes SET category_id = 1 WHERE category_id NOT IN (SELECT id FROM categories)",
@@ -392,6 +391,35 @@ impl VaultDb {
             tx.commit()?;
         }
 
+        if current < 5 {
+            let tx = self.conn.unchecked_transaction()?;
+            tx.execute_batch(
+                "
+                CREATE TABLE IF NOT EXISTS events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    title TEXT NOT NULL,
+                    category_id INTEGER NOT NULL DEFAULT 1 REFERENCES categories(id),
+                    event_date TEXT NOT NULL,
+                    event_time TEXT NOT NULL,
+                    remind_lead_min INTEGER NOT NULL DEFAULT -1,
+                    deleted_ts INTEGER NOT NULL DEFAULT 0,
+                    created_ts INTEGER NOT NULL DEFAULT 0,
+                    updated_ts INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE INDEX IF NOT EXISTS idx_events_date_time
+                    ON events(event_date, event_time, id);
+                CREATE INDEX IF NOT EXISTS idx_events_category ON events(category_id);
+                CREATE INDEX IF NOT EXISTS idx_events_deleted ON events(deleted_ts);
+
+                UPDATE app_kv SET value = '3'
+                WHERE key = 'ui.active_tab' AND value = '2';
+
+                PRAGMA user_version = 5;
+                ",
+            )?;
+            tx.commit()?;
+        }
+
         Ok(())
     }
 
@@ -400,9 +428,8 @@ impl VaultDb {
         tx.execute("DELETE FROM note_links", [])?;
 
         let rows: Vec<(i64, String, String, String)> = {
-            let mut stmt = tx.prepare(
-                "SELECT id, title, content, tags FROM notes WHERE deleted_ts = 0",
-            )?;
+            let mut stmt =
+                tx.prepare("SELECT id, title, content, tags FROM notes WHERE deleted_ts = 0")?;
             let mapped = stmt.query_map([], |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
@@ -463,10 +490,7 @@ impl VaultDb {
         content: &str,
         tags: &[String],
     ) -> Result<()> {
-        tx.execute(
-            "DELETE FROM notes_fts WHERE note_id = ?1",
-            params![note_id],
-        )?;
+        tx.execute("DELETE FROM notes_fts WHERE note_id = ?1", params![note_id])?;
         let tags_joined = tags.join(" ");
         tx.execute(
             "INSERT INTO notes_fts (note_id, title, content, tags) VALUES (?1, ?2, ?3, ?4)",
@@ -478,8 +502,7 @@ impl VaultDb {
     fn seed_if_empty(&self) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
 
-        let cat_count: i64 =
-            tx.query_row("SELECT COUNT(*) FROM categories", [], |r| r.get(0))?;
+        let cat_count: i64 = tx.query_row("SELECT COUNT(*) FROM categories", [], |r| r.get(0))?;
         if cat_count == 0 {
             let defaults = [
                 ("General", "#9B7EDE"),
@@ -512,8 +535,7 @@ impl VaultDb {
 
         if already_seeded == 0 {
             let now = now_unix_secs();
-            let notes_count: i64 =
-                tx.query_row("SELECT COUNT(*) FROM notes", [], |r| r.get(0))?;
+            let notes_count: i64 = tx.query_row("SELECT COUNT(*) FROM notes", [], |r| r.get(0))?;
             if notes_count == 0 {
                 let starter_notes = [
                     (
@@ -556,8 +578,7 @@ impl VaultDb {
                 }
             }
 
-            let tasks_count: i64 =
-                tx.query_row("SELECT COUNT(*) FROM tasks", [], |r| r.get(0))?;
+            let tasks_count: i64 = tx.query_row("SELECT COUNT(*) FROM tasks", [], |r| r.get(0))?;
             if tasks_count == 0 {
                 let starter_tasks = [
                     ("Finish weekly plan & review open items", 0, 2, "Today", 2),
@@ -590,9 +611,11 @@ impl VaultDb {
     pub fn has_vault_lock(&self) -> Result<bool> {
         let enabled: i64 = self
             .conn
-            .query_row("SELECT lock_enabled FROM vault_meta WHERE id = 1", [], |r| {
-                r.get(0)
-            })
+            .query_row(
+                "SELECT lock_enabled FROM vault_meta WHERE id = 1",
+                [],
+                |r| r.get(0),
+            )
             .optional()?
             .unwrap_or(0);
         Ok(enabled != 0)
@@ -663,9 +686,8 @@ impl VaultDb {
 
         let note_rows: Vec<(i64, String, String, String)> = {
             let mut stmt = tx.prepare("SELECT id, title, content, tags FROM notes")?;
-            let mapped = stmt.query_map([], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-            })?;
+            let mapped =
+                stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
             mapped.collect::<std::result::Result<Vec<_>, _>>()?
         };
         for (id, title, content, tags) in note_rows {
@@ -687,6 +709,19 @@ impl VaultDb {
             let enc_title = new_crypto.encrypt_str(&title)?;
             tx.execute(
                 "UPDATE tasks SET title = ?1 WHERE id = ?2",
+                params![enc_title, id],
+            )?;
+        }
+
+        let event_rows: Vec<(i64, String)> = {
+            let mut stmt = tx.prepare("SELECT id, title FROM events")?;
+            let mapped = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            mapped.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        for (id, title) in event_rows {
+            let enc_title = new_crypto.encrypt_str(&title)?;
+            tx.execute(
+                "UPDATE events SET title = ?1 WHERE id = ?2",
                 params![enc_title, id],
             )?;
         }
@@ -740,7 +775,8 @@ impl VaultDb {
             return self.enable_vault_lock(new_passphrase);
         }
 
-        let old_crypto = VaultCrypto::verify_passphrase_b64(old_passphrase, &old_salt, &old_verifier)?;
+        let old_crypto =
+            VaultCrypto::verify_passphrase_b64(old_passphrase, &old_salt, &old_verifier)?;
         let new_salt = VaultCrypto::generate_salt_b64()?;
         let new_crypto = VaultCrypto::derive_key_b64(new_passphrase, &new_salt)?;
         let new_verifier = new_crypto.create_verifier()?;
@@ -749,9 +785,8 @@ impl VaultDb {
 
         let note_rows: Vec<(i64, String, String, String)> = {
             let mut stmt = tx.prepare("SELECT id, title, content, tags FROM notes")?;
-            let mapped = stmt.query_map([], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-            })?;
+            let mapped =
+                stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
             mapped.collect::<std::result::Result<Vec<_>, _>>()?
         };
         for (id, title, content, tags) in note_rows {
@@ -778,6 +813,19 @@ impl VaultDb {
             let p_title = old_crypto.decrypt_str(&title)?;
             tx.execute(
                 "UPDATE tasks SET title = ?1 WHERE id = ?2",
+                params![new_crypto.encrypt_str(&p_title)?, id],
+            )?;
+        }
+
+        let event_rows: Vec<(i64, String)> = {
+            let mut stmt = tx.prepare("SELECT id, title FROM events")?;
+            let mapped = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            mapped.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        for (id, title) in event_rows {
+            let p_title = old_crypto.decrypt_str(&title)?;
+            tx.execute(
+                "UPDATE events SET title = ?1 WHERE id = ?2",
                 params![new_crypto.encrypt_str(&p_title)?, id],
             )?;
         }
@@ -809,9 +857,8 @@ impl VaultDb {
 
         let note_rows: Vec<(i64, String, String, String)> = {
             let mut stmt = tx.prepare("SELECT id, title, content, tags FROM notes")?;
-            let mapped = stmt.query_map([], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-            })?;
+            let mapped =
+                stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
             mapped.collect::<std::result::Result<Vec<_>, _>>()?
         };
         for (id, title, content, tags) in note_rows {
@@ -833,6 +880,19 @@ impl VaultDb {
             let p_title = old_crypto.decrypt_str(&title)?;
             tx.execute(
                 "UPDATE tasks SET title = ?1 WHERE id = ?2",
+                params![p_title, id],
+            )?;
+        }
+
+        let event_rows: Vec<(i64, String)> = {
+            let mut stmt = tx.prepare("SELECT id, title FROM events")?;
+            let mapped = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            mapped.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        for (id, title) in event_rows {
+            let p_title = old_crypto.decrypt_str(&title)?;
+            tx.execute(
+                "UPDATE events SET title = ?1 WHERE id = ?2",
                 params![p_title, id],
             )?;
         }
@@ -903,6 +963,10 @@ impl VaultDb {
         )?;
         tx.execute(
             "UPDATE tasks SET category_id = 1 WHERE category_id = ?1",
+            params![id],
+        )?;
+        tx.execute(
+            "UPDATE events SET category_id = 1 WHERE category_id = ?1",
             params![id],
         )?;
         tx.execute("DELETE FROM categories WHERE id = ?1", params![id])?;
@@ -1078,7 +1142,9 @@ impl VaultDb {
         let now = now_unix_secs();
         let tx = self.conn.unchecked_transaction()?;
         let exists: Option<i64> = tx
-            .query_row("SELECT id FROM notes WHERE id = ?1", params![id], |r| r.get(0))
+            .query_row("SELECT id FROM notes WHERE id = ?1", params![id], |r| {
+                r.get(0)
+            })
             .optional()?;
         if exists.is_none() {
             return Err(VaultError::NotFound(format!("Note {id} not found")));
@@ -1109,10 +1175,7 @@ impl VaultDb {
         let Some((raw_title, raw_content, raw_tags)) = row else {
             return Err(VaultError::NotFound(format!("Note {id} not found")));
         };
-        tx.execute(
-            "UPDATE notes SET deleted_ts = 0 WHERE id = ?1",
-            params![id],
-        )?;
+        tx.execute("UPDATE notes SET deleted_ts = 0 WHERE id = ?1", params![id])?;
         if self.crypto.is_none() {
             let tags = deserialize_tags(&raw_tags, &raw_content);
             Self::sync_fts_for_note_in_tx(&tx, id, &raw_title, &raw_content, &tags)?;
@@ -1162,17 +1225,15 @@ impl VaultDb {
                     let content_l = n.content.to_lowercase();
                     let tags_l = n.tags.join(" ").to_lowercase();
                     terms.iter().all(|term| {
-                        title_l.contains(term)
-                            || content_l.contains(term)
-                            || tags_l.contains(term)
+                        title_l.contains(term) || content_l.contains(term) || tags_l.contains(term)
                     })
                 })
                 .collect());
         }
 
-        let has_special_syntax = trimmed.chars().any(|c| {
-            !c.is_alphanumeric() && !c.is_whitespace() && c != '_' && c != '-'
-        });
+        let has_special_syntax = trimmed
+            .chars()
+            .any(|c| !c.is_alphanumeric() && !c.is_whitespace() && c != '_' && c != '-');
 
         if !has_special_syntax {
             if let Some(fts_query) = Self::build_fts5_query(trimmed) {
@@ -1562,11 +1623,11 @@ impl VaultDb {
         if updated == 0 {
             return Err(VaultError::NotFound(format!("Active task {id} not found")));
         }
-        let is_done: i32 = self
-            .conn
-            .query_row("SELECT is_done FROM tasks WHERE id = ?1", params![id], |r| {
-                r.get(0)
-            })?;
+        let is_done: i32 = self.conn.query_row(
+            "SELECT is_done FROM tasks WHERE id = ?1",
+            params![id],
+            |r| r.get(0),
+        )?;
         Ok(is_done != 0)
     }
 
@@ -1727,7 +1788,9 @@ impl VaultDb {
         let now = now_unix_secs();
         let exists: Option<i64> = self
             .conn
-            .query_row("SELECT id FROM tasks WHERE id = ?1", params![id], |r| r.get(0))
+            .query_row("SELECT id FROM tasks WHERE id = ?1", params![id], |r| {
+                r.get(0)
+            })
             .optional()?;
         if exists.is_none() {
             return Err(VaultError::NotFound(format!("Task {id} not found")));
@@ -1761,6 +1824,213 @@ impl VaultDb {
         Ok(())
     }
 
+    // ---- Events ----
+
+    fn validate_event_fields(title: &str, event_date: &str, event_time: &str) -> Result<()> {
+        if title.trim().is_empty() {
+            return Err(VaultError::InvalidInput(
+                "Event title cannot be empty".to_string(),
+            ));
+        }
+        if calendar::parse_date_ymd(event_date).is_none() {
+            return Err(VaultError::InvalidInput(
+                "Event date must use YYYY-MM-DD".to_string(),
+            ));
+        }
+        if calendar::parse_time_hm(event_time).is_none() {
+            return Err(VaultError::InvalidInput(
+                "Event time must use HH:MM".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn event_from_raw(
+        &self,
+        id: i64,
+        raw_title: String,
+        category_id: i64,
+        event_date: String,
+        event_time: String,
+        remind_lead_min: i32,
+        deleted_ts: i64,
+        created_ts: i64,
+        updated_ts: i64,
+    ) -> Result<EventItem> {
+        Ok(EventItem {
+            id,
+            title: self.decrypt_field(&raw_title)?,
+            category_id,
+            event_date,
+            event_time,
+            remind_lead_min,
+            deleted_ts,
+            created_ts,
+            updated_ts,
+        })
+    }
+
+    pub fn list_events(&self) -> Result<Vec<EventItem>> {
+        self.ensure_unlocked()?;
+        let mut stmt = self.conn.prepare(
+            "SELECT id, title, category_id, event_date, event_time, remind_lead_min,
+                    deleted_ts, created_ts, updated_ts
+             FROM events WHERE deleted_ts = 0 ORDER BY event_date ASC, event_time ASC, id ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, i32>(5)?,
+                row.get::<_, i64>(6)?,
+                row.get::<_, i64>(7)?,
+                row.get::<_, i64>(8)?,
+            ))
+        })?;
+        let mut events = Vec::new();
+        for row in rows {
+            let (id, title, cat, date, time, lead, deleted, created, updated) = row?;
+            events.push(
+                self.event_from_raw(id, title, cat, date, time, lead, deleted, created, updated)?,
+            );
+        }
+        Ok(events)
+    }
+
+    pub fn list_deleted_events(&self) -> Result<Vec<EventItem>> {
+        self.ensure_unlocked()?;
+        let mut stmt = self.conn.prepare(
+            "SELECT id, title, category_id, event_date, event_time, remind_lead_min,
+                    deleted_ts, created_ts, updated_ts
+             FROM events WHERE deleted_ts > 0 ORDER BY deleted_ts DESC, id DESC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, i32>(5)?,
+                row.get::<_, i64>(6)?,
+                row.get::<_, i64>(7)?,
+                row.get::<_, i64>(8)?,
+            ))
+        })?;
+        let mut events = Vec::new();
+        for row in rows {
+            let (id, title, cat, date, time, lead, deleted, created, updated) = row?;
+            events.push(
+                self.event_from_raw(id, title, cat, date, time, lead, deleted, created, updated)?,
+            );
+        }
+        Ok(events)
+    }
+
+    pub fn add_event(
+        &self,
+        title: &str,
+        event_date: &str,
+        event_time: &str,
+        category_id: i64,
+        remind_lead_min: i32,
+    ) -> Result<i64> {
+        self.ensure_unlocked()?;
+        Self::validate_event_fields(title, event_date, event_time)?;
+        let stored_title = self.encrypt_field(title.trim())?;
+        let now = now_unix_secs();
+        self.conn.execute(
+            "INSERT INTO events (title, category_id, event_date, event_time, remind_lead_min,
+                                 deleted_ts, created_ts, updated_ts)
+             VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?6)",
+            params![
+                stored_title,
+                category_id,
+                event_date.trim(),
+                event_time.trim(),
+                remind_lead_min,
+                now
+            ],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn update_event(
+        &self,
+        id: i64,
+        title: &str,
+        event_date: &str,
+        event_time: &str,
+        category_id: i64,
+        remind_lead_min: i32,
+    ) -> Result<()> {
+        self.ensure_unlocked()?;
+        Self::validate_event_fields(title, event_date, event_time)?;
+        let stored_title = self.encrypt_field(title.trim())?;
+        let changed = self.conn.execute(
+            "UPDATE events
+             SET title = ?1, category_id = ?2, event_date = ?3, event_time = ?4,
+                 remind_lead_min = ?5, updated_ts = ?6
+             WHERE id = ?7 AND deleted_ts = 0",
+            params![
+                stored_title,
+                category_id,
+                event_date.trim(),
+                event_time.trim(),
+                remind_lead_min,
+                now_unix_secs(),
+                id
+            ],
+        )?;
+        if changed == 0 {
+            return Err(VaultError::NotFound(format!("Active event {id} not found")));
+        }
+        Ok(())
+    }
+
+    pub fn delete_event(&self, id: i64) -> Result<()> {
+        let exists: Option<i64> = self
+            .conn
+            .query_row("SELECT id FROM events WHERE id = ?1", params![id], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        if exists.is_none() {
+            return Err(VaultError::NotFound(format!("Event {id} not found")));
+        }
+        let now = now_unix_secs();
+        self.conn.execute(
+            "UPDATE events SET deleted_ts = ?1, updated_ts = ?1 WHERE id = ?2 AND deleted_ts = 0",
+            params![now, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn restore_event(&self, id: i64) -> Result<()> {
+        let now = now_unix_secs();
+        let updated = self.conn.execute(
+            "UPDATE events SET deleted_ts = 0, updated_ts = ?1 WHERE id = ?2",
+            params![now, id],
+        )?;
+        if updated == 0 {
+            return Err(VaultError::NotFound(format!("Event {id} not found")));
+        }
+        Ok(())
+    }
+
+    pub fn purge_event(&self, id: i64) -> Result<()> {
+        let deleted = self
+            .conn
+            .execute("DELETE FROM events WHERE id = ?1", params![id])?;
+        if deleted == 0 {
+            return Err(VaultError::NotFound(format!("Event {id} not found")));
+        }
+        Ok(())
+    }
+
     pub fn clear_completed_tasks(&self) -> Result<Vec<i64>> {
         let now = now_unix_secs();
         let tx = self.conn.unchecked_transaction()?;
@@ -1778,9 +2048,9 @@ impl VaultDb {
         Ok(ids)
     }
 
-    /// Permanently deletes all soft-deleted notes and tasks from Trash.
-    /// Returns `(purged_notes_count, purged_tasks_count)`.
-    pub fn empty_trash(&self) -> Result<(usize, usize)> {
+    /// Permanently deletes all soft-deleted notes, tasks and events from Trash.
+    /// Returns `(purged_notes_count, purged_tasks_count, purged_events_count)`.
+    pub fn empty_trash(&self) -> Result<(usize, usize, usize)> {
         let tx = self.conn.unchecked_transaction()?;
         tx.execute(
             "DELETE FROM notes_fts WHERE note_id IN (SELECT id FROM notes WHERE deleted_ts > 0)",
@@ -1792,8 +2062,9 @@ impl VaultDb {
         )?;
         let purged_notes = tx.execute("DELETE FROM notes WHERE deleted_ts > 0", [])?;
         let purged_tasks = tx.execute("DELETE FROM tasks WHERE deleted_ts > 0", [])?;
+        let purged_events = tx.execute("DELETE FROM events WHERE deleted_ts > 0", [])?;
         tx.commit()?;
-        Ok((purged_notes, purged_tasks))
+        Ok((purged_notes, purged_tasks, purged_events))
     }
 
     // ---- Settings & Key-Value UI Preferences ----
@@ -1873,12 +2144,16 @@ impl VaultDb {
         let mut tasks = self.list_tasks()?;
         tasks.extend(self.list_deleted_tasks()?);
 
+        let mut events = self.list_events()?;
+        events.extend(self.list_deleted_events()?);
+
         let backup = VaultBackup {
-            version: 1,
+            version: 2,
             exported_ts: now_unix_secs(),
             categories,
             notes,
             tasks,
+            events,
             settings,
         };
         Ok(serde_json::to_string_pretty(&backup)?)
@@ -1901,6 +2176,7 @@ impl VaultDb {
         tx.execute("DELETE FROM notes_fts", [])?;
         tx.execute("DELETE FROM notes", [])?;
         tx.execute("DELETE FROM tasks", [])?;
+        tx.execute("DELETE FROM events", [])?;
         tx.execute("DELETE FROM categories", [])?;
 
         let mut seen_cat_ids = HashSet::new();
@@ -2004,6 +2280,34 @@ impl VaultDb {
             imported_tasks += 1;
         }
 
+        let mut imported_events = 0usize;
+        for event in &backup.events {
+            Self::validate_event_fields(&event.title, &event.event_date, &event.event_time)?;
+            let cat_id = if seen_cat_ids.contains(&event.category_id) {
+                event.category_id
+            } else {
+                1
+            };
+            let stored_title = self.encrypt_field(&event.title)?;
+            tx.execute(
+                "INSERT INTO events (id, title, category_id, event_date, event_time,
+                                     remind_lead_min, deleted_ts, created_ts, updated_ts)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    event.id,
+                    stored_title,
+                    cat_id,
+                    event.event_date,
+                    event.event_time,
+                    event.remind_lead_min,
+                    event.deleted_ts,
+                    event.created_ts,
+                    event.updated_ts
+                ],
+            )?;
+            imported_events += 1;
+        }
+
         tx.execute(
             "UPDATE settings
              SET dark_mode = ?1, accent_index = ?2, font_scale_index = ?3, vault_name = ?4, language_index = ?5, seeded = 1
@@ -2022,6 +2326,7 @@ impl VaultDb {
             categories: imported_cats,
             notes: imported_notes,
             tasks: imported_tasks,
+            events: imported_events,
         })
     }
 }
@@ -2191,7 +2496,11 @@ mod tests {
             .create_note("Architecture", "# Architecture\nCore specs #design", 1)
             .unwrap();
         let src_id = db
-            .create_note("Sprint Plan", "Review [[Architecture|Arch]] and C++ notes", 2)
+            .create_note(
+                "Sprint Plan",
+                "Review [[Architecture|Arch]] and C++ notes",
+                2,
+            )
             .unwrap();
 
         let hits = db.search_notes_fts("design").unwrap();
@@ -2205,7 +2514,9 @@ mod tests {
         let weird = db.search_notes_fts("\"unclosed (OR AND NOT *").unwrap();
         assert!(weird.is_empty());
 
-        let backlinks = db.find_backlinks_for_note(target_id, "architecture").unwrap();
+        let backlinks = db
+            .find_backlinks_for_note(target_id, "architecture")
+            .unwrap();
         assert_eq!(backlinks.len(), 1);
         assert_eq!(backlinks[0].id, src_id);
 
@@ -2221,8 +2532,15 @@ mod tests {
     #[test]
     fn test_soft_delete_restore_purge_and_empty_trash() {
         let db = VaultDb::open_in_memory().unwrap();
-        let n1 = db.create_note("Keep Me", "Links [[Daily Planning]]", 1).unwrap();
-        let t1 = db.add_task("Trash Task", Priority::Medium, "Today", 1).unwrap();
+        let n1 = db
+            .create_note("Keep Me", "Links [[Daily Planning]]", 1)
+            .unwrap();
+        let t1 = db
+            .add_task("Trash Task", Priority::Medium, "Today", 1)
+            .unwrap();
+        let e1 = db
+            .add_event("Trash Event", "2026-12-06", "12:00", 1, -1)
+            .unwrap();
 
         db.soft_delete_note(n1).unwrap();
         assert!(!db.list_notes().unwrap().iter().any(|n| n.id == n1));
@@ -2262,11 +2580,13 @@ mod tests {
         db.restore_task(t1).unwrap();
         assert!(db.list_tasks().unwrap().iter().any(|t| t.id == t1));
         db.soft_delete_task(t1).unwrap();
+        db.delete_event(e1).unwrap();
 
-        let (purged_n, purged_t) = db.empty_trash().unwrap();
-        assert_eq!((purged_n, purged_t), (1, 1));
+        let (purged_n, purged_t, purged_e) = db.empty_trash().unwrap();
+        assert_eq!((purged_n, purged_t, purged_e), (1, 1, 1));
         assert!(db.list_deleted_notes().unwrap().is_empty());
         assert!(db.list_deleted_tasks().unwrap().is_empty());
+        assert!(db.list_deleted_events().unwrap().is_empty());
 
         // Purge non-existent errors cleanly
         assert!(matches!(db.purge_note(n1), Err(VaultError::NotFound(_))));
@@ -2369,12 +2689,32 @@ mod tests {
         let tid = db
             .add_task("Read paper", Priority::Medium, "Today", cat_id)
             .unwrap();
+        let eid = db
+            .add_event("Paper defense", "2026-12-10", "10:00", cat_id, 10)
+            .unwrap();
         db.delete_category(cat_id).unwrap();
 
-        let note = db.list_notes().unwrap().into_iter().find(|n| n.id == nid).unwrap();
-        let task = db.list_tasks().unwrap().into_iter().find(|t| t.id == tid).unwrap();
+        let note = db
+            .list_notes()
+            .unwrap()
+            .into_iter()
+            .find(|n| n.id == nid)
+            .unwrap();
+        let task = db
+            .list_tasks()
+            .unwrap()
+            .into_iter()
+            .find(|t| t.id == tid)
+            .unwrap();
+        let event = db
+            .list_events()
+            .unwrap()
+            .into_iter()
+            .find(|e| e.id == eid)
+            .unwrap();
         assert_eq!(note.category_id, 1);
         assert_eq!(task.category_id, 1);
+        assert_eq!(event.category_id, 1);
 
         db.toggle_task(tid).unwrap();
         let cleared = db.clear_completed_tasks().unwrap();
@@ -2391,6 +2731,8 @@ mod tests {
                 .unwrap();
             db.add_task("Secret Task", Priority::High, "Today", 1)
                 .unwrap();
+            db.add_event("Secret Event", "2026-12-05", "18:30", 1, 10)
+                .unwrap();
 
             db.enable_vault_lock("alpha-pass").unwrap();
             assert!(db.has_vault_lock().unwrap());
@@ -2406,6 +2748,15 @@ mod tests {
                 )
                 .unwrap();
             assert!(VaultCrypto::is_encrypted(&raw_title));
+            let raw_event_title: String = db
+                .conn
+                .query_row(
+                    "SELECT title FROM events ORDER BY id DESC LIMIT 1",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(VaultCrypto::is_encrypted(&raw_event_title));
             let fts_count: i64 = db
                 .conn
                 .query_row("SELECT COUNT(*) FROM notes_fts", [], |r| r.get(0))
@@ -2423,6 +2774,7 @@ mod tests {
             assert!(db.is_vault_locked().unwrap());
             assert!(matches!(db.list_notes(), Err(VaultError::VaultLocked)));
             assert!(matches!(db.list_tasks(), Err(VaultError::VaultLocked)));
+            assert!(matches!(db.list_events(), Err(VaultError::VaultLocked)));
             assert!(db.load_settings().is_ok());
 
             // Wrong passphrase fails
@@ -2439,7 +2791,8 @@ mod tests {
                 .any(|n| n.title == "Secret Note"));
 
             // Re-encrypt with new passphrase
-            db.change_vault_passphrase("alpha-pass", "beta-pass").unwrap();
+            db.change_vault_passphrase("alpha-pass", "beta-pass")
+                .unwrap();
             db.lock_vault();
             assert!(db.unlock_vault("alpha-pass").is_err());
             db.unlock_vault("beta-pass").unwrap();
@@ -2448,6 +2801,11 @@ mod tests {
                 .unwrap()
                 .iter()
                 .any(|t| t.title == "Secret Task"));
+            assert!(db
+                .list_events()
+                .unwrap()
+                .iter()
+                .any(|event| event.title == "Secret Event"));
         }
 
         // Re-opening persisted DB starts locked until unlocked
@@ -2456,6 +2814,7 @@ mod tests {
             assert!(db.has_vault_lock().unwrap());
             assert!(db.is_vault_locked().unwrap());
             assert!(matches!(db.list_notes(), Err(VaultError::VaultLocked)));
+            assert!(matches!(db.list_events(), Err(VaultError::VaultLocked)));
 
             db.unlock_vault("beta-pass").unwrap();
             assert!(db
@@ -2496,6 +2855,8 @@ mod tests {
             true,
         )
         .unwrap();
+        src.add_event("Backup Event", "2026-12-03", "19:30", cat, 15)
+            .unwrap();
         src.set_setting("active_tab", "1").unwrap();
         src.set_setting("compact_notes", "true").unwrap();
         assert_eq!(src.get_setting("active_tab").unwrap().as_deref(), Some("1"));
@@ -2509,6 +2870,7 @@ mod tests {
         let json = src.export_vault_json().unwrap();
         assert!(json.contains("Exported"));
         assert!(json.contains("Backup Task"));
+        assert!(json.contains("Backup Event"));
 
         // Import into encrypted destination vault re-encrypts everything transactionally
         let mut dst = VaultDb::open_in_memory().unwrap();
@@ -2517,6 +2879,7 @@ mod tests {
         assert_eq!(summary.categories, 6);
         assert_eq!(summary.notes, 4);
         assert_eq!(summary.tasks, 5);
+        assert_eq!(summary.events, 1);
 
         let dst_notes = dst.list_notes().unwrap();
         assert!(dst_notes.iter().any(|n| n.title == "Exported"));
@@ -2524,5 +2887,125 @@ mod tests {
         assert!(dst_tasks
             .iter()
             .any(|t| t.title == "Backup Task" && t.recurrence == TaskRecurrence::Weekly));
+        assert!(dst
+            .list_events()
+            .unwrap()
+            .iter()
+            .any(|event| event.title == "Backup Event" && event.remind_lead_min == 15));
+
+        let mut legacy_json: serde_json::Value = serde_json::from_str(&json).unwrap();
+        legacy_json.as_object_mut().unwrap().remove("events");
+        let legacy_dst = VaultDb::open_in_memory().unwrap();
+        let legacy_summary = legacy_dst
+            .import_vault_json(&legacy_json.to_string())
+            .unwrap();
+        assert_eq!(legacy_summary.events, 0);
+        assert!(legacy_dst.list_events().unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_event_crud_sort_and_validation() {
+        let db = VaultDb::open_in_memory().unwrap();
+        assert!(db.list_events().unwrap().is_empty());
+
+        let later_id = db
+            .add_event("Later meeting", "2026-12-02", "09:30", 2, 10)
+            .unwrap();
+        let first_id = db
+            .add_event("First meeting", "2026-12-01", "14:00", 1, -1)
+            .unwrap();
+        let early_id = db
+            .add_event("Early meeting", "2026-12-01", "08:00", 3, 30)
+            .unwrap();
+
+        let events = db.list_events().unwrap();
+        assert_eq!(
+            events.iter().map(|event| event.id).collect::<Vec<_>>(),
+            vec![early_id, first_id, later_id]
+        );
+        assert_eq!(events[0].title, "Early meeting");
+        assert_eq!(events[0].event_date, "2026-12-01");
+        assert_eq!(events[0].event_time, "08:00");
+        assert_eq!(events[0].category_id, 3);
+        assert_eq!(events[0].remind_lead_min, 30);
+
+        db.update_event(first_id, "Renamed meeting", "2026-12-03", "10:15", 2, 0)
+            .unwrap();
+        let updated = db
+            .list_events()
+            .unwrap()
+            .into_iter()
+            .find(|event| event.id == first_id)
+            .unwrap();
+        assert_eq!(updated.title, "Renamed meeting");
+        assert_eq!(updated.event_date, "2026-12-03");
+        assert_eq!(updated.event_time, "10:15");
+        assert_eq!(updated.remind_lead_min, 0);
+
+        assert!(matches!(
+            db.add_event("   ", "2026-12-01", "09:00", 1, -1),
+            Err(VaultError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            db.add_event("Bad date", "2026-02-30", "09:00", 1, -1),
+            Err(VaultError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            db.add_event("Bad time", "2026-12-01", "25:00", 1, -1),
+            Err(VaultError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            db.update_event(999_999, "Missing", "2026-12-01", "09:00", 1, -1),
+            Err(VaultError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn test_event_soft_delete_restore_and_purge() {
+        let db = VaultDb::open_in_memory().unwrap();
+        let id = db
+            .add_event("Delete me", "2026-12-04", "11:00", 1, 10)
+            .unwrap();
+
+        db.delete_event(id).unwrap();
+        assert!(db.list_events().unwrap().is_empty());
+        assert_eq!(db.list_deleted_events().unwrap().len(), 1);
+        assert!(matches!(
+            db.update_event(id, "Nope", "2026-12-04", "11:00", 1, -1),
+            Err(VaultError::NotFound(_))
+        ));
+
+        db.restore_event(id).unwrap();
+        assert_eq!(db.list_events().unwrap().len(), 1);
+        assert!(db.list_deleted_events().unwrap().is_empty());
+
+        db.delete_event(id).unwrap();
+        db.purge_event(id).unwrap();
+        assert!(db.list_deleted_events().unwrap().is_empty());
+        assert!(matches!(db.purge_event(id), Err(VaultError::NotFound(_))));
+    }
+
+    #[test]
+    fn test_v4_migration_adds_events_and_moves_settings_tab() {
+        let path = temp_db_path("migrate_events");
+        {
+            let db = VaultDb::open(&path).unwrap();
+            db.set_setting("ui.active_tab", "2").unwrap();
+            db.conn
+                .execute_batch("DROP TABLE IF EXISTS events; PRAGMA user_version = 4;")
+                .unwrap();
+        }
+
+        let db = VaultDb::open(&path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), 5);
+        assert!(db.list_events().unwrap().is_empty());
+        assert_eq!(
+            db.get_setting("ui.active_tab").unwrap().as_deref(),
+            Some("3")
+        );
+        drop(db);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path.with_extension("db-wal"));
+        let _ = std::fs::remove_file(path.with_extension("db-shm"));
     }
 }
