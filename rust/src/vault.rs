@@ -552,22 +552,47 @@ fn clean_snippet_line(raw: &str) -> String {
     s.trim().to_string()
 }
 
-/// Generates a clean single-line preview snippet from Markdown note content.
-/// Returns `""` when the note has no visible text (no hardcoded localized fallback).
-pub fn make_snippet(content: &str, max_chars: usize) -> String {
+fn flatten_inline_wikilinks(text: &str) -> String {
+    let mut out = String::new();
+    for seg in parse_inline_segments(text) {
+        match seg {
+            TextSegment::Plain(p) => out.push_str(&p),
+            TextSegment::WikiLink { display, .. } => out.push_str(&display),
+        }
+    }
+    out
+}
+
+/// Erzeugt ein sauberes Vorschau-Snippet für eine Notizkarte:
+/// überspringt eine redundante führende Titelzeile (z. B. `# Titel`) und glättet `[[WikiLinks]]`.
+pub fn make_note_snippet(title: &str, content: &str, max_chars: usize) -> String {
     if max_chars == 0 {
         return String::new();
     }
+    let title_norm = flatten_inline_wikilinks(&clean_snippet_line(title))
+        .trim()
+        .to_lowercase();
+    let mut seen_first_non_empty = false;
     let mut parts = Vec::new();
+
     for raw_line in content.lines() {
         let line = raw_line.trim();
         if parse_fence_marker(line).is_some() {
             continue;
         }
-        let cleaned = clean_snippet_line(line);
-        if !cleaned.is_empty() {
-            parts.push(cleaned);
+        let cleaned = flatten_inline_wikilinks(&clean_snippet_line(line))
+            .trim()
+            .to_string();
+        if cleaned.is_empty() {
+            continue;
         }
+        if !seen_first_non_empty {
+            seen_first_non_empty = true;
+            if !title_norm.is_empty() && cleaned.to_lowercase() == title_norm {
+                continue;
+            }
+        }
+        parts.push(cleaned);
         if parts.len() >= 2 {
             break;
         }
@@ -585,6 +610,66 @@ pub fn make_snippet(content: &str, max_chars: usize) -> String {
     } else {
         joined
     }
+}
+
+/// Generates a clean single-line preview snippet from Markdown note content.
+/// Returns `""` when the note has no visible text (no hardcoded localized fallback).
+pub fn make_snippet(content: &str, max_chars: usize) -> String {
+    make_note_snippet("", content, max_chars)
+}
+
+/// Zählt abgehakte und gesamte Markdown-Checkboxen (`(done, total)`) außerhalb von Code-Blöcken.
+pub fn count_markdown_checkboxes(content: &str) -> (usize, usize) {
+    let mut done = 0usize;
+    let mut total = 0usize;
+    let mut fence: Option<(char, usize)> = None;
+
+    for raw_line in content.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        if let Some((fch, flen)) = fence {
+            if is_fence_close(line, fch, flen) {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some((fch, flen, _)) = parse_fence_marker(line) {
+            fence = Some((fch, flen));
+            continue;
+        }
+        if let Some((checked, _)) = parse_checkbox_line(line.trim()) {
+            total += 1;
+            if checked {
+                done += 1;
+            }
+        }
+    }
+    (done, total)
+}
+
+/// Prüft, ob eine Notiz substanziellen Inhalt für den Start im Lesemodus besitzt
+/// (leere Notizen oder reine `# Titel`-Stubs öffnen direkt im Bearbeitungsmodus).
+pub fn has_meaningful_body_for_reading(title: &str, content: &str) -> bool {
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+
+    let non_empty: Vec<&str> = content
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    if non_empty.len() == 1 {
+        let only = non_empty[0];
+        let hashes = only.bytes().take_while(|&b| b == b'#').count();
+        if (1..=6).contains(&hashes) {
+            let after = only[hashes..].trim();
+            if after.is_empty() || after.eq_ignore_ascii_case(title.trim()) {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// Filters and sorts active notes (pinned first, then most recently updated).
@@ -922,6 +1007,32 @@ mod tests {
         assert_eq!(make_snippet("# - [ ] Foo\n## Bar", 100), "Foo · Bar");
         assert_eq!(make_snippet("#rust #notes", 100), "#rust #notes");
         assert_eq!(make_snippet("1234567890", 5), "1234…");
+    }
+
+    #[test]
+    fn test_make_note_snippet_dedups_title_and_flattens_wikilinks() {
+        assert_eq!(
+            make_note_snippet("Einkaufsliste", "# Einkaufsliste\n- [ ] Milch\n- [x] Brot", 100),
+            "Milch · Brot"
+        );
+        assert_eq!(
+            make_note_snippet("Roadmap", "# Roadmap\n\n", 100),
+            ""
+        );
+        assert_eq!(
+            make_note_snippet("Plan", "Siehe [[Projekt Alpha|Alpha]] und [[Notiz B]]", 100),
+            "Siehe Alpha und Notiz B"
+        );
+    }
+
+    #[test]
+    fn test_count_checkboxes_and_meaningful_body() {
+        let md = "# Einkauf\n- [ ] Äpfel\n- [x] Hafermilch\n* [X] Kaffee\n```\n- [ ] Nicht zählen\n```";
+        assert_eq!(count_markdown_checkboxes(md), (2, 3));
+        assert!(has_meaningful_body_for_reading("Einkauf", md));
+        assert!(!has_meaningful_body_for_reading("Einkauf", "   \n  "));
+        assert!(!has_meaningful_body_for_reading("Einkauf", "# Einkauf\n\n"));
+        assert!(has_meaningful_body_for_reading("Einkauf", "Nur eine kurze Zeile"));
     }
 
     #[test]

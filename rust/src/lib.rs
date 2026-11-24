@@ -12,8 +12,9 @@ use crate::models::{
     TaskItem, TaskRecurrence, TextSegment,
 };
 use crate::vault::{
-    extract_markdown_todos, extract_tags, extract_wikilinks, filter_notes, filter_tasks,
-    make_snippet, parse_markdown_blocks, toggle_markdown_checkbox,
+    count_markdown_checkboxes, extract_markdown_todos, extract_tags, extract_wikilinks,
+    filter_notes, filter_tasks, has_meaningful_body_for_reading, make_note_snippet,
+    parse_markdown_blocks, toggle_markdown_checkbox,
 };
 use slint::{Color, ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use std::cell::RefCell;
@@ -345,8 +346,11 @@ struct NoteCardUiSnapshot {
     category_color: Color,
     pinned: bool,
     links_count: i32,
+    todo_done: i32,
+    todo_total: i32,
     updated_at: String,
     tags: Vec<String>,
+    extra_tags_count: i32,
 }
 
 #[derive(Debug, Clone)]
@@ -420,6 +424,8 @@ struct OpenEditorSnapshot {
     pinned: bool,
     links: EditorLinksSnapshot,
     can_navigate_back: bool,
+    start_in_preview: bool,
+    preview_blocks: Vec<MarkdownBlockData>,
 }
 
 #[derive(Debug, Clone)]
@@ -845,20 +851,11 @@ impl AppState {
         for n in &visible_notes {
             let (cat_name, cat_color) = self.category_meta(n.category_id);
             let links_count = extract_wikilinks(&n.content).len() as i32;
-            let raw_snippet = make_snippet(&n.content, 100);
-            let snippet = if raw_snippet.is_empty() {
-                if is_de {
-                    "Leere Notiz — tippen zum Schreiben...".to_string()
-                } else {
-                    "Empty note — tap to start writing...".to_string()
-                }
-            } else if raw_snippet.trim().eq_ignore_ascii_case(n.title.trim()) {
-                // Avoid rendering the title twice on the card.
-                String::new()
-            } else {
-                raw_snippet
-            };
-            let tags = collect_note_tags(&n.tags, &n.content);
+            let snippet = make_note_snippet(&n.title, &n.content, 96);
+            let (todo_done, todo_total) = count_markdown_checkboxes(&n.content);
+            let all_tags = collect_note_tags(&n.tags, &n.content);
+            let extra_tags_count = all_tags.len().saturating_sub(2) as i32;
+            let tags: Vec<String> = all_tags.into_iter().take(2).collect();
             let card = NoteCardUiSnapshot {
                 id: n.id as i32,
                 title: n.title.clone(),
@@ -867,8 +864,11 @@ impl AppState {
                 category_color: cat_color,
                 pinned: n.pinned,
                 links_count,
+                todo_done: todo_done as i32,
+                todo_total: todo_total as i32,
                 updated_at: calendar::format_relative_ts(n.updated_ts, now_ts, is_de),
                 tags,
+                extra_tags_count,
             };
             if n.pinned {
                 pinned_notes.push(card);
@@ -1094,6 +1094,12 @@ impl AppState {
         self.editor_dirty = false;
         self.editor_edit_seq = self.editor_edit_seq.wrapping_add(1);
         let links = self.build_editor_links_snapshot(Some(note.id), &note.title, &note.content, true);
+        let start_in_preview = has_meaningful_body_for_reading(&note.title, &note.content);
+        let preview_blocks = if start_in_preview {
+            blocks_to_preview_data(&parse_markdown_blocks(&note.content))
+        } else {
+            Vec::new()
+        };
         Some(OpenEditorSnapshot {
             note_id: note.id as i32,
             title: note.title,
@@ -1104,6 +1110,8 @@ impl AppState {
             pinned: note.pinned,
             links,
             can_navigate_back: !self.note_nav_stack.is_empty(),
+            start_in_preview,
+            preview_blocks,
         })
     }
 
@@ -1450,10 +1458,13 @@ fn apply_ui_snapshot(ui: &MainWindow, snap: UiSnapshot) {
         category_color: n.category_color,
         pinned: n.pinned,
         links_count: n.links_count,
+        todo_done: n.todo_done,
+        todo_total: n.todo_total,
         updated_at: SharedString::from(n.updated_at),
         tags: ModelRc::new(VecModel::from(
             n.tags.into_iter().map(SharedString::from).collect::<Vec<_>>(),
         )),
+        extra_tags_count: n.extra_tags_count,
     };
     let pinned_cards: Vec<NoteCardItem> = snap.pinned_notes.into_iter().map(map_note).collect();
     let other_cards: Vec<NoteCardItem> = snap.other_notes.into_iter().map(map_note).collect();
@@ -1549,8 +1560,9 @@ fn apply_open_editor(ui: &MainWindow, snap: OpenEditorSnapshot) {
     ui.set_editor_cat_picker_open(false);
     ui.set_editor_links_expanded(false);
     ui.set_editor_confirm_delete(false);
-    ui.set_editor_preview_mode(false);
-    ui.set_editor_preview_blocks(ModelRc::new(VecModel::from(Vec::<MarkdownBlockData>::new())));
+    ui.set_editor_focus_body_on_edit(!snap.start_in_preview && snap.note_id >= 0);
+    ui.set_editor_preview_mode(snap.start_in_preview);
+    ui.set_editor_preview_blocks(ModelRc::new(VecModel::from(snap.preview_blocks)));
     ui.set_can_navigate_back(snap.can_navigate_back);
     ui.set_editor_save_state(0);
     apply_editor_links(ui, snap.links, true);
@@ -2362,6 +2374,7 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
             ui.set_editor_cat_picker_open(false);
             ui.set_editor_links_expanded(false);
             ui.set_editor_confirm_delete(false);
+            ui.set_editor_focus_body_on_edit(false);
             ui.set_editor_preview_mode(false);
             ui.set_editor_preview_blocks(ModelRc::new(VecModel::from(Vec::<MarkdownBlockData>::new())));
             ui.set_editor_tags(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
@@ -5268,5 +5281,48 @@ mod tests {
         locked_state.reload_all().unwrap();
         assert!(!locked_state.vault_locked);
         assert!(!locked_state.notes.is_empty());
+    }
+
+    #[test]
+    fn test_open_note_preview_mode_and_card_checklist_counts() {
+        let db = VaultDb::open_in_memory().unwrap();
+        let rich_id = db
+            .create_note(
+                "Einkauf",
+                "# Einkauf\n- [x] Milch\n- [ ] Brot\n#haushalt #woche #dringend",
+                1,
+            )
+            .unwrap();
+        let stub_id = db.create_note("Neues Thema", "# Neues Thema\n\n", 1).unwrap();
+
+        let mut s = AppState::new(Some(db));
+        s.reload_all().unwrap();
+
+        let snap = s.build_ui_snapshot(1);
+        let rich_card = snap
+            .other_notes
+            .iter()
+            .chain(snap.pinned_notes.iter())
+            .find(|c| c.id == rich_id as i32)
+            .unwrap();
+        assert_eq!(rich_card.snippet, "Milch · Brot");
+        assert_eq!((rich_card.todo_done, rich_card.todo_total), (1, 2));
+        assert_eq!(rich_card.tags.len(), 2);
+        assert_eq!(rich_card.extra_tags_count, 1);
+
+        let stub_card = snap
+            .other_notes
+            .iter()
+            .find(|c| c.id == stub_id as i32)
+            .unwrap();
+        assert_eq!(stub_card.snippet, "");
+
+        let open_rich = s.prepare_open_note(rich_id).unwrap();
+        assert!(open_rich.start_in_preview);
+        assert!(!open_rich.preview_blocks.is_empty());
+
+        let open_stub = s.prepare_open_note(stub_id).unwrap();
+        assert!(!open_stub.start_in_preview);
+        assert!(open_stub.preview_blocks.is_empty());
     }
 }

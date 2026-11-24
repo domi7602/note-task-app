@@ -1,6 +1,7 @@
 import { Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import {
+    VectorIcon,
     TagChip,
     ActionPill,
     IconActionButton,
@@ -29,8 +30,11 @@ export struct NoteCardItem {
     category-color: color,
     pinned: bool,
     links-count: int,
+    todo-done: int,
+    todo-total: int,
     updated-at: string,
     tags: [string],
+    extra-tags-count: int,
 }
 
 export struct TaskRowItem {
@@ -94,7 +98,7 @@ component NoteCard inherits Rectangle {
     border-radius: Theme.radius-card;
     background: ta.pressed ? Theme.surface-alt : Theme.surface;
     border-width: 1px;
-    border-color: Theme.border.with-alpha(0.6);
+    border-color: Theme.border-subtle;
     clip: true;
 
     accessible-role: button;
@@ -105,128 +109,175 @@ component NoteCard inherits Rectangle {
 
     VerticalLayout {
         width: 100%;
-        padding-left: 14px;
-        padding-right: 14px;
-        padding-top: compact ? 10px : 13px;
-        padding-bottom: compact ? 10px : 13px;
-        spacing: compact ? 4px : 6px;
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-top: compact ? 11px : 14px;
+        padding-bottom: compact ? 11px : 14px;
+        spacing: compact ? 5px : 7px;
+
+        // Zeile 1: Pin + Titel + Zeitstempel
+        HorizontalLayout {
+            alignment: space-between;
+            spacing: 8px;
 
             HorizontalLayout {
-                alignment: space-between;
+                spacing: 6px;
+                horizontal-stretch: 1;
+                min-width: 0px;
+
+                if note.pinned: VectorIcon {
+                    kind: "pin-filled";
+                    icon-size: 14px;
+                    icon-color: Theme.accent-text;
+                    y: (parent.height - self.height) / 2;
+                }
+
+                Text {
+                    text: note.title;
+                    color: Theme.text-primary;
+                    font-size: Theme.fs-heading;
+                    font-weight: 700;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    accessible-role: none;
+                }
+            }
+
+            Text {
+                text: note.updated-at;
+                color: Theme.text-muted;
+                font-size: Theme.fs-caption;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
+
+        // Zeile 2: Bereinigter Vorschautext (maximal 2 Zeilen, ohne Titel-Dopplung)
+        if !compact && note.snippet != "": Text {
+            text: note.snippet;
+            color: Theme.text-secondary;
+            font-size: Theme.fs-snippet;
+            wrap: word-wrap;
+            overflow: elide;
+            max-height: Theme.fs-snippet * 2.9;
+            accessible-role: none;
+        }
+
+        // Zeile 3: Gebündelte, ruhige Fußzeile (Kategorie · Checkliste · Links · dezente #tags)
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: space-between;
+
+            HorizontalLayout {
                 spacing: 8px;
+                horizontal-stretch: 1;
+                min-width: 0px;
 
                 HorizontalLayout {
                     spacing: 6px;
-                    horizontal-stretch: 1;
                     min-width: 0px;
 
-                    if note.pinned: Text {
-                        text: "★";
-                        color: Theme.accent-text;
-                        font-size: Theme.fs-small;
-                        vertical-alignment: center;
-                        accessible-role: none;
+                    Rectangle {
+                        width: 7px;
+                        height: 7px;
+                        border-radius: 3.5px;
+                        background: note.category-color;
+                        y: (parent.height - self.height) / 2;
                     }
 
                     Text {
-                        text: note.title;
-                        color: Theme.text-primary;
-                        font-size: Theme.fs-heading;
-                        font-weight: 700;
+                        text: note.category-name;
+                        color: Theme.text-muted;
+                        font-size: Theme.fs-caption;
+                        font-weight: 600;
+                        vertical-alignment: center;
                         overflow: elide;
-                        horizontal-stretch: 1;
                         min-width: 0px;
                         accessible-role: none;
                     }
                 }
 
-                Text {
-                    text: note.updated-at;
-                    color: Theme.text-muted;
-                    font-size: Theme.fs-caption;
-                    vertical-alignment: center;
-                    accessible-role: none;
-                }
-            }
+                if note.todo-total > 0: HorizontalLayout {
+                    spacing: 4px;
 
-            if !compact && note.snippet != "": Text {
-                text: note.snippet;
-                color: Theme.text-secondary;
-                font-size: Theme.fs-body;
-                wrap: word-wrap;
-                accessible-role: none;
-            }
+                    VectorIcon {
+                        kind: "checklist";
+                        icon-size: 13px;
+                        icon-color: note.todo-done == note.todo-total ? Theme.success : Theme.text-muted;
+                        y: (parent.height - self.height) / 2;
+                    }
 
-            HorizontalLayout {
-                spacing: 8px;
-                alignment: start;
-
-                Rectangle {
-                    width: 8px;
-                    height: 8px;
-                    border-radius: 4px;
-                    background: note.category-color;
-                    y: (parent.height - self.height) / 2;
+                    Text {
+                        text: note.todo-done + "/" + note.todo-total;
+                        color: note.todo-done == note.todo-total ? Theme.success : Theme.text-secondary;
+                        font-size: Theme.fs-caption;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        accessible-role: none;
+                    }
                 }
 
-                Text {
-                    text: note.category-name;
-                    color: Theme.text-secondary;
-                    font-size: Theme.fs-caption;
-                    font-weight: 600;
-                    vertical-alignment: center;
-                    overflow: elide;
-                    horizontal-stretch: 1;
-                    min-width: 0px;
-                    accessible-role: none;
-                }
+                if note.links-count > 0: HorizontalLayout {
+                    spacing: 3px;
 
-                if note.links-count > 0: Text {
-                    text: "· " + note.links-count + (note.links-count == 1 ? (is-de ? " Link" : " link") : (is-de ? " Links" : " links"));
-                    color: Theme.accent-text;
-                    font-size: Theme.fs-caption;
-                    font-weight: 600;
-                    vertical-alignment: center;
-                    overflow: elide;
-                    accessible-role: none;
-                }
-            }
+                    VectorIcon {
+                        kind: "link";
+                        icon-size: 12px;
+                        icon-color: Theme.accent-text;
+                        y: (parent.height - self.height) / 2;
+                    }
 
-            if note.tags.length > 0: Rectangle {
-                height: max(22px, note-tags-row.preferred-height);
-                clip: true;
-                background: transparent;
-
-                note-tags-row := HorizontalLayout {
-                    x: 0px;
-                    y: 0px;
-                    height: parent.height;
-                    spacing: 6px;
-                    alignment: start;
-
-                    for tag in note.tags: Rectangle {
-                        height: max(20px, tag-txt.preferred-height + 4px);
-                        border-radius: self.height / 2;
-                        background: Theme.accent-soft;
-                        clip: true;
-
-                        HorizontalLayout {
-                            padding-left: 8px;
-                            padding-right: 8px;
-                            alignment: center;
-
-                            tag-txt := Text {
-                                text: "#" + tag;
-                                color: Theme.accent-text;
-                                font-size: Theme.fs-caption;
-                                font-weight: 600;
-                                overflow: elide;
-                                accessible-role: none;
-                            }
-                        }
+                    Text {
+                        text: note.links-count;
+                        color: Theme.accent-text;
+                        font-size: Theme.fs-caption;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        accessible-role: none;
                     }
                 }
             }
+
+            if !compact && note.tags.length > 0: HorizontalLayout {
+                spacing: 5px;
+                alignment: end;
+
+                for tag in note.tags: Rectangle {
+                    height: max(19px, tag-txt.preferred-height + 4px);
+                    border-radius: self.height / 2;
+                    background: Theme.surface-subtle;
+                    border-width: 1px;
+                    border-color: Theme.border-subtle;
+                    clip: true;
+
+                    HorizontalLayout {
+                        padding-left: 7px;
+                        padding-right: 7px;
+                        alignment: center;
+
+                        tag-txt := Text {
+                            text: "#" + tag;
+                            color: Theme.text-secondary;
+                            font-size: Theme.fs-badge;
+                            font-weight: 600;
+                            max-width: 78px;
+                            overflow: elide;
+                            accessible-role: none;
+                        }
+                    }
+                }
+
+                if note.extra-tags-count > 0: Text {
+                    text: "+" + note.extra-tags-count;
+                    color: Theme.text-muted;
+                    font-size: Theme.fs-badge;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+            }
+        }
     }
 
     ta := TouchArea {
@@ -246,7 +297,7 @@ component TaskRow inherits Rectangle {
     border-radius: 14px;
     background: ta-body.pressed ? Theme.surface-alt : Theme.surface;
     border-width: 1px;
-    border-color: (task.is-overdue && !task.is-done) ? Theme.danger.with-alpha(0.55) : Theme.border.with-alpha(0.6);
+    border-color: (task.is-overdue && !task.is-done) ? Theme.danger.with-alpha(0.55) : Theme.border-subtle;
     clip: true;
 
     animate background { duration: 100ms; }
@@ -284,14 +335,12 @@ component TaskRow inherits Rectangle {
 
                     animate background { duration: 120ms; }
 
-                    if task.is-done: Text {
-                        text: "✓";
-                        color: Theme.on-accent;
-                        font-size: Theme.fs-small;
-                        font-weight: 800;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                        accessible-role: none;
+                    if task.is-done: VectorIcon {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        kind: "check";
+                        icon-size: 14px;
+                        icon-color: Theme.on-accent;
                     }
                 }
 
@@ -423,7 +472,8 @@ component TaskRow inherits Rectangle {
 
         // Subtle overflow menu (delete asks for confirmation)
         IconActionButton {
-            icon-text: "⋮";
+            icon-kind: "more-vertical";
+            icon-size: 18px;
             visual-size: 34px;
             a11y-label: (is-de ? "Aufgabe löschen: " : "Delete task: ") + task.title;
             danger: false;
@@ -439,11 +489,12 @@ component MarkdownPreviewView inherits Rectangle {
     in property <bool> is-de: false;
     callback toggle-checkbox(int);
     callback open-link(string);
+    callback request-edit();
 
-    border-radius: 14px;
+    border-radius: 16px;
     background: Theme.surface;
     border-width: 1px;
-    border-color: Theme.border;
+    border-color: Theme.border-subtle;
     clip: true;
 
     Flickable {
@@ -451,15 +502,27 @@ component MarkdownPreviewView inherits Rectangle {
         height: 100%;
         interactive: true;
         viewport-width: self.width;
-        viewport-height: preview-col.preferred-height;
+        viewport-height: max(self.height, preview-col.preferred-height);
+
+        // Tap anywhere on text or whitespace enters edit mode;
+        // checkboxes and WikiLink chips sit above in Z-order and keep their own tap actions.
+        TouchArea {
+            width: parent.width;
+            height: max(parent.height, preview-col.preferred-height);
+            accessible-role: button;
+            accessible-label: is-de ? "Antippen zum Bearbeiten" : "Tap to edit note";
+            accessible-action-default => { root.request-edit(); }
+            clicked => { root.request-edit(); }
+        }
 
         preview-col := VerticalLayout {
             width: parent.width;
-            padding: 14px;
-            spacing: 10px;
+            padding: 16px;
+            spacing: 12px;
+            alignment: start;
 
             if blocks.length == 0 && fallback-content == "": Text {
-                text: is-de ? "Keine Inhalte vorhanden." : "Empty note.";
+                text: is-de ? "Antippen, um mit dem Schreiben zu beginnen…" : "Tap anywhere to start writing…";
                 color: Theme.text-muted;
                 font-size: Theme.fs-body;
                 font-italic: true;
@@ -484,24 +547,30 @@ component MarkdownPreviewView inherits Rectangle {
                 }
 
                 // 1 = Heading
-                if block.kind == 1: Text {
-                    text: block.text;
-                    color: Theme.text-primary;
-                    font-size: block.level <= 1 ? Theme.fs-title : block.level == 2 ? Theme.fs-heading : Theme.fs-body;
-                    font-weight: 800;
-                    wrap: word-wrap;
+                if block.kind == 1: VerticalLayout {
+                    padding-top: 4px;
+                    spacing: 4px;
+
+                    Text {
+                        text: block.text;
+                        color: Theme.text-primary;
+                        font-size: block.level <= 1 ? Theme.fs-title : block.level == 2 ? Theme.fs-heading : Theme.fs-body;
+                        font-weight: 800;
+                        wrap: word-wrap;
+                    }
                 }
 
                 // 2 = Bullet
                 if block.kind == 2: HorizontalLayout {
-                    spacing: 8px;
+                    spacing: 10px;
                     padding-left: 4px;
 
-                    Text {
-                        text: "•";
-                        color: Theme.accent-text;
-                        font-size: Theme.fs-body;
-                        font-weight: 800;
+                    Rectangle {
+                        width: 6px;
+                        height: 6px;
+                        border-radius: 3px;
+                        background: Theme.accent-text;
+                        y: 8px;
                     }
                     Text {
                         text: block.text;
@@ -554,20 +623,18 @@ component MarkdownPreviewView inherits Rectangle {
                         Rectangle {
                             width: 22px;
                             height: 22px;
-                            border-radius: 6px;
+                            border-radius: 7px;
                             y: (parent.height - self.height) / 2;
                             background: block.checked ? Theme.accent : transparent;
-                            border-width: 2px;
+                            border-width: 1.8px;
                             border-color: block.checked ? Theme.accent : Theme.text-muted;
 
-                            if block.checked: Text {
-                                text: "✓";
-                                color: Theme.on-accent;
-                                font-size: Theme.fs-small;
-                                font-weight: 800;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                                accessible-role: none;
+                            if block.checked: VectorIcon {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                kind: "check";
+                                icon-size: 13px;
+                                icon-color: Theme.on-accent;
                             }
                         }
 
@@ -606,21 +673,21 @@ component MarkdownPreviewView inherits Rectangle {
 
                 // 5 = Quote
                 if block.kind == 5: Rectangle {
-                    border-radius: 10px;
-                    background: Theme.surface-alt;
+                    border-radius: 12px;
+                    background: Theme.surface-subtle;
                     clip: true;
 
                     HorizontalLayout {
                         spacing: 0px;
 
                         Rectangle {
-                            width: 4px;
+                            width: 3.5px;
                             background: Theme.accent;
                         }
 
                         VerticalLayout {
                             horizontal-stretch: 1;
-                            padding: 10px;
+                            padding: 12px;
 
                             Text {
                                 text: block.text;
@@ -635,14 +702,14 @@ component MarkdownPreviewView inherits Rectangle {
 
                 // 6 = Code block
                 if block.kind == 6: Rectangle {
-                    border-radius: 10px;
-                    background: Theme.surface-alt;
+                    border-radius: 12px;
+                    background: Theme.surface-subtle;
                     border-width: 1px;
-                    border-color: Theme.border;
+                    border-color: Theme.border-subtle;
                     clip: true;
 
                     VerticalLayout {
-                        padding: 10px;
+                        padding: 12px;
 
                         Text {
                             text: block.text;
@@ -663,8 +730,10 @@ component MarkdownPreviewView inherits Rectangle {
                     block-links-row := HorizontalLayout {
                         height: parent.height;
                         spacing: 6px;
+                        alignment: start;
                         for link-title in block.links: TagChip {
-                            label: "↗ " + link-title;
+                            label: link-title;
+                            leading-icon-kind: "link";
                             dot-color: Theme.accent;
                             active: true;
                             a11y-label: (is-de ? "Verknüpfte Notiz öffnen: " : "Open linked note: ") + link-title;
@@ -686,7 +755,7 @@ component TodayAgendaCard inherits Rectangle {
     border-radius: Theme.radius-card;
     background: Theme.surface;
     border-width: 1px;
-    border-color: Theme.border.with-alpha(0.6);
+    border-color: Theme.border-subtle;
     clip: true;
 
     VerticalLayout {
@@ -738,13 +807,12 @@ component TodayAgendaCard inherits Rectangle {
                 background: Theme.success-soft;
                 y: (parent.height - self.height) / 2;
 
-                Text {
-                    text: "✓";
-                    color: Theme.success;
-                    font-size: Theme.fs-small;
-                    font-weight: 800;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
+                VectorIcon {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    kind: "check";
+                    icon-size: 13px;
+                    icon-color: Theme.success;
                 }
             }
 
@@ -910,6 +978,8 @@ export component MainWindow inherits Window {
     in-out property <[LinkedNoteItem]> editor-outgoing-links: [];
     in-out property <[LinkedNoteItem]> editor-backlinks: [];
     in-out property <bool> editor-preview-mode: false;
+    in-out property <bool> editor-focus-body-on-edit: false;
+    property <int> editor-body-focus-seq: 0;
     in property <int> editor-save-state: 0; // 0 = saved/idle, 1 = saving, 2 = save failed
     in property <[MarkdownBlockData]> editor-preview-blocks: [];
     in property <[string]> editor-tags: [];
@@ -1096,6 +1166,22 @@ export component MainWindow inherits Window {
         }
     }
 
+    // Deferred Tap-to-Edit focus timer on root level (avoids conditional-tree recursion)
+    Timer {
+        interval: 20ms;
+        running: root.editor-focus-body-on-edit;
+        triggered => {
+            root.editor-focus-body-on-edit = false;
+            if (root.editor-open) {
+                if (root.editor-preview-mode) {
+                    root.editor-preview-mode = false;
+                    root.toggle-editor-preview(false);
+                }
+                root.editor-body-focus-seq += 1;
+            }
+        }
+    }
+
     // Closing the editor moves focus here so the soft keyboard dismisses.
     changed editor-open => {
         if (!editor-open) {
@@ -1185,7 +1271,7 @@ export component MainWindow inherits Window {
                 if editor-open: VerticalLayout {
                     width: 100%;
                     height: 100%;
-                    padding: 14px;
+                    padding: 16px;
                     spacing: 10px;
 
                     // New drafts: jump straight into the title so typing can begin immediately.
@@ -1195,7 +1281,7 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    // Tier 1 Top bar (Back, History-Back, live autosave status, Preview toggle)
+                    // Tier 1 Top bar (Back, History-Back, calm autosave status, Read/Edit toggle)
                     HorizontalLayout {
                         spacing: 6px;
                         alignment: space-between;
@@ -1206,53 +1292,82 @@ export component MainWindow inherits Window {
                             spacing: 4px;
 
                             IconActionButton {
-                                icon-text: "←";
+                                icon-kind: "arrow-left";
                                 a11y-label: is-de ? "Editor schließen (wird automatisch gespeichert)" : "Close editor (saves automatically)";
-                                surface-bg: Theme.surface-alt;
+                                surface-bg: Theme.surface;
+                                subtle-border: true;
                                 clicked => {
                                     root.editor-cat-picker-open = false;
                                     root.editor-links-expanded = false;
                                     root.editor-confirm-delete = false;
+                                    root.editor-focus-body-on-edit = false;
                                     root.close-editor();
                                 }
                             }
 
                             if can-navigate-back: IconActionButton {
-                                icon-text: "↩";
+                                icon-kind: "undo";
                                 a11y-label: is-de ? "Zur vorherigen verknüpften Notiz" : "Back to previous note";
-                                surface-bg: Theme.surface-alt;
+                                surface-bg: Theme.surface;
+                                subtle-border: true;
                                 clicked => { root.navigate-back-note(); }
                             }
                         }
 
-                        // Live autosave feedback — no manual Save button needed
-                        Text {
+                        // Calm live autosave feedback — neutral when saved, prominent only on errors
+                        HorizontalLayout {
                             horizontal-stretch: 1;
                             min-width: 0px;
-                            text: editor-save-state == 1 ? (is-de ? "Speichert…" : "Saving…")
-                                : editor-save-state == 2 ? (is-de ? "Speichern fehlgeschlagen" : "Save failed")
-                                : editor-note-id >= 0 ? (is-de ? "✓ Gespeichert" : "✓ Saved")
-                                : "";
-                            color: editor-save-state == 2 ? Theme.danger
-                                : editor-save-state == 1 ? Theme.text-muted
-                                : Theme.success;
-                            font-size: Theme.fs-caption;
-                            font-weight: 600;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                            overflow: elide;
-                            accessible-role: none;
+                            spacing: 5px;
+                            alignment: center;
+
+                            if editor-save-state == 0 && editor-note-id >= 0: VectorIcon {
+                                kind: "check";
+                                icon-size: 13px;
+                                icon-color: Theme.text-muted;
+                                y: (parent.height - self.height) / 2;
+                            }
+
+                            if editor-save-state == 2: VectorIcon {
+                                kind: "alert";
+                                icon-size: 14px;
+                                icon-color: Theme.danger;
+                                y: (parent.height - self.height) / 2;
+                            }
+
+                            Text {
+                                min-width: 0px;
+                                text: editor-save-state == 1 ? (is-de ? "Speichert…" : "Saving…")
+                                    : editor-save-state == 2 ? (is-de ? "Speichern fehlgeschlagen" : "Save failed")
+                                    : editor-note-id >= 0 ? (is-de ? "Gespeichert" : "Saved")
+                                    : "";
+                                color: editor-save-state == 2 ? Theme.danger : Theme.text-muted;
+                                font-size: Theme.fs-caption;
+                                font-weight: editor-save-state == 2 ? 700 : 500;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                accessible-role: none;
+                            }
                         }
 
                         ActionPill {
                             label: editor-preview-mode ? (is-de ? "Bearbeiten" : "Edit") : (is-de ? "Lesen" : "Read");
-                            primary: false;
+                            icon-kind: editor-preview-mode ? "edit" : "eye";
+                            primary: editor-preview-mode;
+                            subtle: !editor-preview-mode;
                             a11y-label: editor-preview-mode
                                 ? (is-de ? "Zum Bearbeitungsmodus wechseln" : "Switch to edit mode")
                                 : (is-de ? "Zum Lesemodus wechseln" : "Switch to preview mode");
                             clicked => {
-                                root.editor-preview-mode = !root.editor-preview-mode;
-                                root.toggle-editor-preview(root.editor-preview-mode);
+                                if (root.editor-preview-mode) {
+                                    root.editor-focus-body-on-edit = true;
+                                } else {
+                                    root.editor-focus-body-on-edit = false;
+                                    root-focus.focus();
+                                    root.editor-preview-mode = true;
+                                    root.toggle-editor-preview(true);
+                                }
                             }
                         }
                     }
@@ -1260,15 +1375,14 @@ export component MainWindow inherits Window {
                     // Inline delete confirmation bar
                     if editor-confirm-delete: Rectangle {
                         vertical-stretch: 0;
-                        max-height: 64px;
-                        border-radius: 12px;
+                        border-radius: 14px;
                         background: Theme.danger-soft;
                         border-width: 1px;
-                        border-color: Theme.danger.with-alpha(0.5);
+                        border-color: Theme.danger.with-alpha(0.45);
                         clip: true;
 
                         VerticalLayout {
-                            padding: 10px;
+                            padding: 12px;
                             spacing: 8px;
 
                             Text {
@@ -1280,7 +1394,7 @@ export component MainWindow inherits Window {
                             }
 
                             HorizontalLayout {
-                                spacing: 6px;
+                                spacing: 8px;
 
                                 ActionPill {
                                     horizontal-stretch: 1;
@@ -1291,6 +1405,7 @@ export component MainWindow inherits Window {
                                 ActionPill {
                                     horizontal-stretch: 1;
                                     label: is-de ? "Löschen" : "Delete";
+                                    icon-kind: "trash";
                                     danger: true;
                                     clicked => {
                                         root.editor-confirm-delete = false;
@@ -1304,7 +1419,7 @@ export component MainWindow inherits Window {
                     // Title input — flat, large, document-like
                     editor-title-input := StyledInput {
                         vertical-stretch: 0;
-                        height: Theme.fs-title + 26px;
+                        height: Theme.fs-title + 24px;
                         text <=> root.editor-title;
                         placeholder: is-de ? "Titel…" : "Title…";
                         a11y-label: is-de ? "Notiztitel" : "Note title";
@@ -1315,7 +1430,7 @@ export component MainWindow inherits Window {
                         edited => { root.editor-content-changed(); }
                     }
 
-                    // Tier 2a: Note actions (labeled, discoverable)
+                    // Tier 2a: Note actions (clean vector icons & calm surfaces)
                     Flickable {
                         height: Theme.touch-min;
                         vertical-stretch: 0;
@@ -1326,29 +1441,36 @@ export component MainWindow inherits Window {
                         editor-actions-row := HorizontalLayout {
                             height: parent.height;
                             spacing: 6px;
+                            alignment: start;
 
                             TagChip {
-                                label: editor-category-name + (editor-cat-picker-open ? " ▴" : " ▾");
+                                label: editor-category-name;
                                 dot-color: editor-category-color;
+                                chevron: editor-cat-picker-open ? 2 : 1;
                                 active: editor-cat-picker-open;
                                 a11y-label: is-de ? "Kategorie wählen" : "Choose category";
                                 clicked => { root.editor-cat-picker-open = !root.editor-cat-picker-open; }
                             }
 
                             ActionPill {
-                                label: editor-pinned ? (is-de ? "★ Angepinnt" : "★ Pinned") : (is-de ? "☆ Anpinnen" : "☆ Pin");
+                                label: editor-pinned ? (is-de ? "Angepinnt" : "Pinned") : (is-de ? "Anpinnen" : "Pin");
+                                icon-kind: editor-pinned ? "pin-filled" : "pin";
+                                subtle: !editor-pinned;
                                 a11y-label: editor-pinned ? (is-de ? "Notiz lösen" : "Unpin note") : (is-de ? "Notiz anpinnen" : "Pin note");
                                 clicked => { root.toggle-editor-pin(); }
                             }
 
                             ActionPill {
-                                label: is-de ? "↗ Teilen" : "↗ Share";
+                                label: is-de ? "Teilen" : "Share";
+                                icon-kind: "share";
+                                subtle: true;
                                 a11y-label: is-de ? "Notiz teilen" : "Share note";
                                 clicked => { root.share-current-note(); }
                             }
 
                             ActionPill {
                                 label: is-de ? "Löschen" : "Delete";
+                                icon-kind: "trash";
                                 danger: true;
                                 a11y-label: is-de ? "Notiz löschen" : "Delete note";
                                 clicked => { root.editor-confirm-delete = !root.editor-confirm-delete; }
@@ -1356,7 +1478,7 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    // Tier 2b: Markdown formatting helpers (edit mode only)
+                    // Tier 2b: Markdown formatting helpers (edit mode only, subtle styling)
                     if !editor-preview-mode: Flickable {
                         height: Theme.touch-min;
                         vertical-stretch: 0;
@@ -1367,29 +1489,38 @@ export component MainWindow inherits Window {
                         editor-format-row := HorizontalLayout {
                             height: parent.height;
                             spacing: 6px;
+                            alignment: start;
 
                             ActionPill {
                                 label: "# H1";
+                                subtle: true;
                                 a11y-label: is-de ? "Überschrift einfügen" : "Insert heading";
                                 clicked => { root.insert-markdown-snippet("\n# "); }
                             }
                             ActionPill {
-                                label: is-de ? "• Liste" : "• List";
+                                label: is-de ? "Liste" : "List";
+                                subtle: true;
                                 a11y-label: is-de ? "Liste einfügen" : "Insert list";
                                 clicked => { root.insert-markdown-snippet("\n- "); }
                             }
                             ActionPill {
-                                label: "☐ Todo";
+                                label: "Todo";
+                                icon-kind: "checklist";
+                                subtle: true;
                                 a11y-label: is-de ? "Todo einfügen" : "Insert todo";
                                 clicked => { root.insert-markdown-snippet("\n- [ ] "); }
                             }
                             ActionPill {
                                 label: "[[Link]]";
+                                icon-kind: "link";
+                                subtle: true;
                                 a11y-label: is-de ? "Notiz-Link einfügen" : "Insert note link";
                                 clicked => { root.insert-markdown-snippet(is-de ? "[[Notiztitel]]" : "[[Note Title]]"); }
                             }
                             ActionPill {
-                                label: is-de ? "→ Aufgaben" : "→ Tasks";
+                                label: is-de ? "In Aufgaben" : "To Tasks";
+                                icon-kind: "arrow-up-right";
+                                subtle: true;
                                 a11y-label: is-de ? "Todos in Aufgaben übernehmen" : "Extract todos to tasks";
                                 clicked => { root.extract-todos-from-note(); }
                             }
@@ -1407,6 +1538,7 @@ export component MainWindow inherits Window {
                         editor-cat-row := HorizontalLayout {
                             height: parent.height;
                             spacing: 8px;
+                            alignment: start;
                             for cat in categories: TagChip {
                                 label: cat.name;
                                 dot-color: cat.color;
@@ -1430,6 +1562,7 @@ export component MainWindow inherits Window {
                         editor-tags-row := HorizontalLayout {
                             height: parent.height;
                             spacing: 6px;
+                            alignment: start;
                             for tag in editor-tags: TagChip {
                                 label: "#" + tag;
                                 show-dot: false;
@@ -1445,26 +1578,38 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    // Multi-line Markdown editor OR structured Reading/Preview mode
-                    if !editor-preview-mode: MarkdownTextEdit {
+                    // Multi-line Markdown editor & structured Reading/Preview mode (with recursion-free Tap-to-Edit)
+                    Rectangle {
                         vertical-stretch: 1;
                         min-height: inset-ime > 40px ? 96px : 140px;
-                        text <=> root.editor-content;
-                        placeholder: is-de
-                            ? "Notiz schreiben... ([[Link]], - [ ] Aufgabe, #tag)"
-                            : "Write your note... ([[Link]], - [ ] task, #tag)";
-                        a11y-label: is-de ? "Notizinhalt" : "Note content";
-                        edited => { root.editor-content-changed(); }
-                    }
+                        background: transparent;
 
-                    if editor-preview-mode: MarkdownPreviewView {
-                        vertical-stretch: 1;
-                        min-height: 140px;
-                        blocks: root.editor-preview-blocks;
-                        fallback-content: root.editor-content;
-                        is-de: root.is-de;
-                        toggle-checkbox(line-idx) => { root.toggle-preview-checkbox(line-idx); }
-                        open-link(title) => { root.open-or-create-linked-note(title); }
+                        editor-body-input := MarkdownTextEdit {
+                            width: 100%;
+                            height: 100%;
+                            visible: !editor-preview-mode;
+                            enabled: !editor-preview-mode;
+                            focus-seq: root.editor-body-focus-seq;
+                            text <=> root.editor-content;
+                            placeholder: is-de
+                                ? "Notiz schreiben… ([[Link]], - [ ] Aufgabe, #tag)"
+                                : "Write your note… ([[Link]], - [ ] task, #tag)";
+                            a11y-label: is-de ? "Notizinhalt" : "Note content";
+                            edited => { root.editor-content-changed(); }
+                        }
+
+                        if editor-preview-mode: MarkdownPreviewView {
+                            width: 100%;
+                            height: 100%;
+                            blocks: root.editor-preview-blocks;
+                            fallback-content: root.editor-content;
+                            is-de: root.is-de;
+                            toggle-checkbox(line-idx) => { root.toggle-preview-checkbox(line-idx); }
+                            open-link(title) => { root.open-or-create-linked-note(title); }
+                            request-edit => {
+                                root.editor-focus-body-on-edit = true;
+                            }
+                        }
                     }
 
                     // Collapsible Connected Notes (WikiLinks & Backlinks)
@@ -1473,7 +1618,7 @@ export component MainWindow inherits Window {
                         border-radius: 14px;
                         background: Theme.surface;
                         border-width: 1px;
-                        border-color: Theme.border;
+                        border-color: Theme.border-subtle;
                         clip: true;
 
                         VerticalLayout {
@@ -1498,26 +1643,39 @@ export component MainWindow inherits Window {
                                     alignment: space-between;
                                     padding-left: 8px;
                                     padding-right: 8px;
+                                    spacing: 8px;
 
-                                    Text {
-                                        text: (is-de ? "↗ Verknüpfungen (" : "↗ Links (")
-                                            + (editor-outgoing-links.length + editor-backlinks.length)
-                                            + ")";
-                                        color: Theme.text-secondary;
-                                        font-size: Theme.fs-small;
-                                        font-weight: 700;
-                                        vertical-alignment: center;
-                                        overflow: elide;
+                                    HorizontalLayout {
+                                        spacing: 6px;
                                         horizontal-stretch: 1;
-                                        accessible-role: none;
+                                        min-width: 0px;
+
+                                        VectorIcon {
+                                            kind: "link";
+                                            icon-size: 14px;
+                                            icon-color: Theme.accent-text;
+                                            y: (parent.height - self.height) / 2;
+                                        }
+
+                                        Text {
+                                            text: (is-de ? "Verknüpfungen (" : "Links (")
+                                                + (editor-outgoing-links.length + editor-backlinks.length)
+                                                + ")";
+                                            color: Theme.text-secondary;
+                                            font-size: Theme.fs-small;
+                                            font-weight: 700;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                            horizontal-stretch: 1;
+                                            accessible-role: none;
+                                        }
                                     }
 
-                                    Text {
-                                        text: editor-links-expanded ? "▴" : "▾";
-                                        color: Theme.text-muted;
-                                        font-size: Theme.fs-body;
-                                        vertical-alignment: center;
-                                        accessible-role: none;
+                                    VectorIcon {
+                                        kind: editor-links-expanded ? "chevron-up" : "chevron-down";
+                                        icon-size: 15px;
+                                        icon-color: Theme.text-muted;
+                                        y: (parent.height - self.height) / 2;
                                     }
                                 }
 
@@ -1555,8 +1713,10 @@ export component MainWindow inherits Window {
                                             outgoing-links-row := HorizontalLayout {
                                                 height: parent.height;
                                                 spacing: 6px;
+                                                alignment: start;
                                                 for link in editor-outgoing-links: TagChip {
-                                                    label: link.exists ? ("↗ " + link.title) : ("+ " + link.title);
+                                                    label: link.title;
+                                                    leading-icon-kind: link.exists ? "link" : "plus";
                                                     dot-color: link.exists ? Theme.accent : Theme.text-muted;
                                                     active: link.exists;
                                                     clicked => { root.open-or-create-linked-note(link.title); }
@@ -1582,8 +1742,10 @@ export component MainWindow inherits Window {
                                             backlinks-row := HorizontalLayout {
                                                 height: parent.height;
                                                 spacing: 6px;
+                                                alignment: start;
                                                 for blink in editor-backlinks: TagChip {
-                                                    label: "↙ " + blink.title;
+                                                    label: blink.title;
+                                                    leading-icon-kind: "arrow-down-left";
                                                     dot-color: Theme.success;
                                                     active: false;
                                                     clicked => { root.open-note(blink.note-id); }
@@ -1606,7 +1768,7 @@ export component MainWindow inherits Window {
                     padding: 16px;
                     spacing: 10px;
 
-                    // Clean Header
+                    // Calm Header with bundled Sort & View controls
                     HorizontalLayout {
                         alignment: space-between;
                         spacing: 8px;
@@ -1636,11 +1798,14 @@ export component MainWindow inherits Window {
                         }
 
                         HorizontalLayout {
-                            spacing: 6px;
+                            spacing: 4px;
+                            alignment: end;
 
                             ActionPill {
                                 label: note-sort-alpha ? "A–Z" : (is-de ? "Neueste" : "Recent");
+                                icon-kind: "sort";
                                 primary: note-sort-alpha;
+                                subtle: !note-sort-alpha;
                                 a11y-label: note-sort-alpha
                                     ? (is-de ? "Sortierung alphabetisch – zu neueste wechseln" : "Sorted alphabetically – switch to recent")
                                     : (is-de ? "Sortierung neueste – zu A–Z wechseln" : "Sorted by recent – switch to A–Z");
@@ -1648,24 +1813,25 @@ export component MainWindow inherits Window {
                             }
 
                             IconActionButton {
-                                icon-text: compact-notes ? "▤" : "☰";
+                                icon-kind: compact-notes ? "view-cards" : "view-compact";
                                 active: compact-notes;
-                                surface-bg: Theme.surface-alt;
+                                surface-bg: Theme.surface;
+                                subtle-border: true;
                                 a11y-label: is-de ? "Kompakte Ansicht umschalten" : "Toggle compact view";
                                 clicked => { root.compact-notes = !root.compact-notes; }
                             }
                         }
                     }
 
-                    // Search Bar
+                    // Flat, understated Search Bar
                     StyledInput {
-                        height: Theme.touch-min;
                         vertical-stretch: 0;
+                        subtle: true;
                         text <=> root.note-search;
-                        placeholder: is-de ? "Notizen durchsuchen..." : "Search notes...";
+                        placeholder: is-de ? "Notizen durchsuchen…" : "Search notes…";
                         a11y-label: is-de ? "Notizen durchsuchen" : "Search notes";
                         clear-a11y-label: is-de ? "Suche leeren" : "Clear search";
-                        leading-icon: "⌕";
+                        leading-icon-kind: "search";
                         edited(q) => { root.search-notes-changed(q); }
                         cleared => { root.search-notes-changed(""); }
                     }
@@ -1681,6 +1847,7 @@ export component MainWindow inherits Window {
                         note-cats-row := HorizontalLayout {
                             height: parent.height;
                             spacing: 8px;
+                            alignment: start;
 
                             TagChip {
                                 label: (is-de ? "Alle (" : "All (") + total-notes-count + ")";
@@ -1715,11 +1882,11 @@ export component MainWindow inherits Window {
                                 border-radius: Theme.radius-card;
                                 background: Theme.surface;
                                 border-width: 1px;
-                                border-color: Theme.border.with-alpha(0.6);
+                                border-color: Theme.border-subtle;
 
                                 VerticalLayout {
                                     alignment: center;
-                                    padding: 16px;
+                                    padding: 18px;
                                     spacing: 6px;
 
                                     Text {
@@ -1756,7 +1923,8 @@ export component MainWindow inherits Window {
                                         }
 
                                         if note-search == "" && selected-note-category == 0: ActionPill {
-                                            label: is-de ? "+ Erste Notiz erstellen" : "+ Create first note";
+                                            label: is-de ? "Erste Notiz erstellen" : "Create first note";
+                                            icon-kind: "plus";
                                             primary: true;
                                             clicked => { root.create-new-note(); }
                                         }
@@ -1765,7 +1933,8 @@ export component MainWindow inherits Window {
                             }
 
                             if pinned-notes.length > 0: SectionHeader {
-                                title: is-de ? "★ ANGEPINNT" : "★ PINNED";
+                                title: is-de ? "ANGEPINNT" : "PINNED";
+                                icon-kind: "pin-filled";
                                 count: pinned-notes.length;
                             }
 
@@ -1799,11 +1968,11 @@ export component MainWindow inherits Window {
 
                 // Thumb-friendly Bottom-Right FAB for New Note
                 if !editor-open && active-tab == 0 && inset-ime <= 48px: Rectangle {
-                    width: 60px;
-                    height: 60px;
+                    width: 58px;
+                    height: 58px;
                     x: parent.width - self.width - 18px;
                     y: parent.height - self.height - 18px;
-                    border-radius: 20px;
+                    border-radius: 19px;
                     background: fab-ta.pressed ? Theme.accent.darker(0.15) : Theme.accent;
                     drop-shadow-blur: Theme.dark-mode ? 16px : 8px;
                     drop-shadow-color: Theme.dark-mode ? #00000066 : #0000001A;
@@ -1813,14 +1982,12 @@ export component MainWindow inherits Window {
                     accessible-label: is-de ? "Neue Notiz erstellen" : "Create new note";
                     accessible-action-default => { root.create-new-note(); }
 
-                    Text {
-                        text: "+";
-                        color: Theme.on-accent;
-                        font-size: 28px;
-                        font-weight: 700;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                        accessible-role: none;
+                    VectorIcon {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        kind: "plus";
+                        icon-size: 24px;
+                        icon-color: Theme.on-accent;
                     }
 
                     fab-ta := TouchArea {
@@ -1876,7 +2043,7 @@ export component MainWindow inherits Window {
                             alignment: end;
 
                             IconActionButton {
-                                icon-text: "⌕";
+                                icon-kind: "search";
                                 visual-size: 36px;
                                 active: task-search-open;
                                 a11y-label: is-de ? "Aufgaben durchsuchen" : "Search tasks";
@@ -1920,7 +2087,7 @@ export component MainWindow inherits Window {
                         border-radius: Theme.radius-card;
                         background: Theme.surface;
                         border-width: 1px;
-                        border-color: Theme.border.with-alpha(0.6);
+                        border-color: Theme.border-subtle;
                         clip: true;
 
                         VerticalLayout {
@@ -1947,7 +2114,7 @@ export component MainWindow inherits Window {
                                 }
 
                                 IconActionButton {
-                                    icon-text: quick-add-expanded ? "▴" : "▾";
+                                    icon-kind: quick-add-expanded ? "chevron-up" : "chevron-down";
                                     visual-size: 36px;
                                     a11y-label: is-de ? "Optionen ein-/ausblenden" : "Toggle options";
                                     clicked => { root.quick-add-expanded = !root.quick-add-expanded; }
@@ -1983,7 +2150,7 @@ export component MainWindow inherits Window {
                                 }
 
                                 IconActionButton {
-                                    icon-text: "✕";
+                                    icon-kind: "close";
                                     a11y-label: is-de ? "Termin entfernen" : "Clear schedule";
                                     clicked => { root.cal-clear(); }
                                 }
@@ -2031,6 +2198,7 @@ export component MainWindow inherits Window {
                                 task-when-row := HorizontalLayout {
                                     height: parent.height;
                                     spacing: 6px;
+                                    alignment: start;
 
                                     if !new-task-has-schedule: TagChip {
                                         label: is-de ? "Heute" : "Today";
@@ -2073,6 +2241,7 @@ export component MainWindow inherits Window {
                                 task-add-cats-row := HorizontalLayout {
                                     height: parent.height;
                                     spacing: 6px;
+                                    alignment: start;
                                     for cat in categories: TagChip {
                                         label: cat.name;
                                         dot-color: cat.color;
@@ -2097,21 +2266,21 @@ export component MainWindow inherits Window {
 
                         StyledInput {
                             horizontal-stretch: 1;
-                            height: Theme.touch-min;
+                            subtle: true;
                             text <=> root.task-search-query;
-                            placeholder: is-de ? "Suchen..." : "Search...";
+                            placeholder: is-de ? "Suchen…" : "Search…";
                             a11y-label: is-de ? "Aufgaben durchsuchen" : "Search tasks";
                             clear-a11y-label: is-de ? "Suche leeren" : "Clear search";
-                            leading-icon: "⌕";
+                            leading-icon-kind: "search";
                             edited(q) => { root.task-search-changed(q); }
                             cleared => { root.task-search-changed(""); }
                         }
 
                         TagChip {
-                            label: (selected-task-category == 0
+                            label: selected-task-category == 0
                                 ? (is-de ? "Kategorie" : "Category")
-                                : (selected-task-category-name != "" ? selected-task-category-name : (is-de ? "Gefiltert" : "Filtered")))
-                                + (task-cat-filter-open ? " ▴" : " ▾");
+                                : (selected-task-category-name != "" ? selected-task-category-name : (is-de ? "Gefiltert" : "Filtered"));
+                            chevron: task-cat-filter-open ? 2 : 1;
                             show-dot: selected-task-category != 0;
                             dot-color: selected-task-category-color;
                             active: task-cat-filter-open || selected-task-category != 0;
@@ -2131,6 +2300,7 @@ export component MainWindow inherits Window {
                         task-status-row := HorizontalLayout {
                             height: parent.height;
                             spacing: 6px;
+                            alignment: start;
 
                             TagChip {
                                 label: (is-de ? "Offen (" : "Open (") + display-open-tasks-count + ")";
@@ -2170,6 +2340,7 @@ export component MainWindow inherits Window {
                         task-cats-row := HorizontalLayout {
                             height: parent.height;
                             spacing: 6px;
+                            alignment: start;
 
                             TagChip {
                                 label: is-de ? "Alle" : "All";
@@ -2210,7 +2381,7 @@ export component MainWindow inherits Window {
                                 border-radius: Theme.radius-card;
                                 background: Theme.surface;
                                 border-width: 1px;
-                                border-color: Theme.border.with-alpha(0.6);
+                                border-color: Theme.border-subtle;
 
                                 VerticalLayout {
                                     alignment: center;
@@ -2320,7 +2491,7 @@ export component MainWindow inherits Window {
                             border-radius: Theme.radius-card;
                             background: Theme.surface;
                             border-width: 1px;
-                            border-color: Theme.border.with-alpha(0.6);
+                            border-color: Theme.border-subtle;
 
                             VerticalLayout {
                                 padding: 16px;
@@ -2489,7 +2660,7 @@ export component MainWindow inherits Window {
                             border-radius: Theme.radius-card;
                             background: Theme.surface;
                             border-width: 1px;
-                            border-color: Theme.border.with-alpha(0.6);
+                            border-color: Theme.border-subtle;
 
                             VerticalLayout {
                                 padding: 16px;
@@ -2584,7 +2755,7 @@ export component MainWindow inherits Window {
                             border-radius: Theme.radius-card;
                             background: Theme.surface;
                             border-width: 1px;
-                            border-color: Theme.border.with-alpha(0.6);
+                            border-color: Theme.border-subtle;
 
                             VerticalLayout {
                                 padding: 16px;
@@ -2694,7 +2865,7 @@ export component MainWindow inherits Window {
                             border-radius: Theme.radius-card;
                             background: Theme.surface;
                             border-width: 1px;
-                            border-color: Theme.border.with-alpha(0.6);
+                            border-color: Theme.border-subtle;
 
                             VerticalLayout {
                                 padding: 16px;
@@ -2736,7 +2907,7 @@ export component MainWindow inherits Window {
                             border-radius: Theme.radius-card;
                             background: Theme.surface;
                             border-width: 1px;
-                            border-color: Theme.border.with-alpha(0.6);
+                            border-color: Theme.border-subtle;
 
                             VerticalLayout {
                                 padding: 16px;
@@ -2870,7 +3041,7 @@ export component MainWindow inherits Window {
                             border-radius: Theme.radius-card;
                             background: Theme.surface;
                             border-width: 1px;
-                            border-color: Theme.border.with-alpha(0.6);
+                            border-color: Theme.border-subtle;
 
                             VerticalLayout {
                                 padding: 16px;
@@ -2917,7 +3088,7 @@ export component MainWindow inherits Window {
                             border-radius: Theme.radius-card;
                             background: Theme.surface;
                             border-width: 1px;
-                            border-color: Theme.border.with-alpha(0.6);
+                            border-color: Theme.border-subtle;
 
                             VerticalLayout {
                                 padding: 16px;
@@ -3054,7 +3225,7 @@ export component MainWindow inherits Window {
                                             }
 
                                             if cat.id > 1: IconActionButton {
-                                                icon-text: "✕";
+                                                icon-kind: "close";
                                                 a11y-label: (is-de ? "Kategorie löschen: " : "Delete category: ") + cat.name;
                                                 clicked => {
                                                     root.pending-delete-cat-id = cat.id;
@@ -3206,7 +3377,7 @@ export component MainWindow inherits Window {
                             }
 
                             IconActionButton {
-                                icon-text: "✕";
+                                icon-kind: "close";
                                 a11y-label: is-de ? "Schließen" : "Close";
                                 surface-bg: Theme.surface-alt;
                                 clicked => {
@@ -3311,7 +3482,7 @@ export component MainWindow inherits Window {
                                     clicked => { root.open-task-edit-calendar(); }
                                 }
                                 if task-edit-due-label != "": IconActionButton {
-                                    icon-text: "✕";
+                                    icon-kind: "close";
                                     a11y-label: is-de ? "Termin entfernen" : "Clear due date";
                                     surface-bg: Theme.surface-alt;
                                     clicked => { root.clear-task-edit-due(); }
@@ -3584,7 +3755,7 @@ export component MainWindow inherits Window {
                         }
 
                         IconActionButton {
-                            icon-text: "✕";
+                            icon-kind: "close";
                             a11y-label: is-de ? "Papierkorb schließen" : "Close trash";
                             surface-bg: Theme.surface-alt;
                             clicked => {
@@ -3673,14 +3844,14 @@ export component MainWindow inherits Window {
                                         }
 
                                         IconActionButton {
-                                            icon-text: "↩";
+                                            icon-kind: "undo";
                                             primary: true;
                                             a11y-label: (is-de ? "Wiederherstellen: " : "Restore: ") + item.title;
                                             clicked => { root.restore-trash-item(item.is-note, item.id); }
                                         }
 
                                         IconActionButton {
-                                            icon-text: "✕";
+                                            icon-kind: "close";
                                             danger: true;
                                             a11y-label: (is-de ? "Endgültig löschen: " : "Delete permanently: ") + item.title;
                                             clicked => { root.purge-trash-item(item.is-note, item.id); }
@@ -3877,7 +4048,7 @@ export component MainWindow inherits Window {
                             }
 
                             IconActionButton {
-                                icon-text: "✕";
+                                icon-kind: "close";
                                 a11y-label: is-de ? "Abbrechen" : "Cancel";
                                 surface-bg: Theme.surface-alt;
                                 clicked => {
@@ -3893,7 +4064,7 @@ export component MainWindow inherits Window {
                             spacing: 8px;
 
                             IconActionButton {
-                                icon-text: "‹";
+                                icon-kind: "chevron-left";
                                 a11y-label: is-de ? "Vorheriger Monat" : "Previous month";
                                 surface-bg: Theme.surface-alt;
                                 clicked => { root.cal-prev-month(); }
@@ -3911,7 +4082,7 @@ export component MainWindow inherits Window {
                             }
 
                             IconActionButton {
-                                icon-text: "›";
+                                icon-kind: "chevron-right";
                                 a11y-label: is-de ? "Nächster Monat" : "Next month";
                                 surface-bg: Theme.surface-alt;
                                 clicked => { root.cal-next-month(); }
@@ -3999,7 +4170,7 @@ export component MainWindow inherits Window {
                                 spacing: 4px;
 
                                 IconActionButton {
-                                    icon-text: "−";
+                                    icon-kind: "minus";
                                     a11y-label: is-de ? "Stunde verringern" : "Decrease hour";
                                     surface-bg: Theme.surface-alt;
                                     clicked => { root.cal-adjust-hour(-1); }
@@ -4022,7 +4193,7 @@ export component MainWindow inherits Window {
                                 }
 
                                 IconActionButton {
-                                    icon-text: "+";
+                                    icon-kind: "plus";
                                     a11y-label: is-de ? "Stunde erhöhen" : "Increase hour";
                                     surface-bg: Theme.surface-alt;
                                     clicked => { root.cal-adjust-hour(1); }
@@ -4037,7 +4208,7 @@ export component MainWindow inherits Window {
                                 }
 
                                 IconActionButton {
-                                    icon-text: "−";
+                                    icon-kind: "minus";
                                     a11y-label: is-de ? "Minuten verringern" : "Decrease minutes";
                                     surface-bg: Theme.surface-alt;
                                     clicked => { root.cal-adjust-minute(-5); }
@@ -4060,7 +4231,7 @@ export component MainWindow inherits Window {
                                 }
 
                                 IconActionButton {
-                                    icon-text: "+";
+                                    icon-kind: "plus";
                                     a11y-label: is-de ? "Minuten erhöhen" : "Increase minutes";
                                     surface-bg: Theme.surface-alt;
                                     clicked => { root.cal-adjust-minute(5); }
@@ -4345,7 +4516,7 @@ export component MainWindow inherits Window {
                 }
 
                 IconActionButton {
-                    icon-text: "✕";
+                    icon-kind: "close";
                     a11y-label: is-de ? "Hinweis schließen" : "Dismiss notification";
                     danger: status-is-error;
                     clicked => {
@@ -4396,13 +4567,12 @@ export component MainWindow inherits Window {
                             background: Theme.accent-soft;
                             x: (parent.width - self.width) / 2;
 
-                            Text {
-                                text: "◈";
-                                color: Theme.accent-text;
-                                font-size: 26px;
-                                font-weight: 700;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
+                            VectorIcon {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                kind: "lock";
+                                icon-size: 26px;
+                                icon-color: Theme.accent-text;
                             }
                         }
 

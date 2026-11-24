@@ -1,10 +1,283 @@
 import { Theme } from "theme.slint";
 
+export component VectorIcon inherits Rectangle {
+    in property <string> kind;
+    in property <color> icon-color: Theme.text-secondary;
+    in property <length> icon-size: 18px;
+    in property <length> stroke-w: 1.8px;
+
+    width: icon-size;
+    height: icon-size;
+    background: transparent;
+
+    if kind == "search": Path {
+        width: 100%; height: 100%;
+        viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 4.5 11 A 6.5 6.5 0 1 0 17.5 11 A 6.5 6.5 0 1 0 4.5 11 M 15.8 15.8 L 20.5 20.5";
+        stroke: root.icon-color;
+        stroke-width: root.stroke-w;
+        fill: transparent;
+    }
+
+    if kind == "close": Path {
+        width: 100%; height: 100%;
+        viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 6.5 6.5 L 17.5 17.5 M 17.5 6.5 L 6.5 17.5";
+        stroke: root.icon-color;
+        stroke-width: root.stroke-w;
+        fill: transparent;
+    }
+
+    if kind == "arrow-left": Path {
+        width: 100%; height: 100%;
+        viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 19 12 L 5 12 M 11.5 5.5 L 5 12 L 11.5 18.5";
+        stroke: root.icon-color;
+        stroke-width: root.stroke-w;
+        fill: transparent;
+    }
+
+    if kind == "undo": Path {
+        width: 100%; height: 100%;
+        viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 9 14 L 4 9 L 9 4 M 4 9 L 14.5 9 A 4.5 4.5 0 1 1 14.5 18 L 11 18";
+        stroke: root.icon-color;
+        stroke-width: root.stroke-w;
+        fill: transparent;
+    }
+
+    if kind == "pin": Path {
+        width: 100%; height: 100%;
+        viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 12 3.5 L 14.23 8.93 L 20.08 9.37 L 15.61 13.17 L 17 18.88 L 12 15.8 L 7 18.88 L 8.39 13.17 L 3.92 9.37 L 9.77 8.93 Z";
+        stroke: root.icon-color;
+        stroke-width: root.stroke-w;
+        fill: transparent;
+    }
+
+    if kind == "pin-filled": Path {
+        width: 100%; height: 100%;
+        viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 12 3.5 L 14.23 8.93 L 20.08 9.37 L 15.61 13.17 L 17 18.88 L 12 15.8 L 7 18.88 L 8.39 13.17 L 3.92 9.37 L 9.77 8.93 Z";
+        stroke: root.icon-color;
+        stroke-width: 1.2px;
+        fill: root.icon-color;
+    }
+
+    if kind == "share": Path {
+        width: 100%; height: 100%;
+        viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 12 3.5 L 12 15 M 7.5 8 L 12 3.5 L 16.5 8 M 5 13.5 L 5 19.5 L 19 19.5 L 19 13.5";
+        stroke: root.icon-color;
+        stroke-width: root.stroke-w;
+        fill: transparent;
+    }
+
+    if kind == "upload": Path {
+        width: 100%; height: 100%;
+        viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 12 15 L 12 4 M 7.5 8.5 L 12 4 L 16.5 8.5 M 5 15.5 L 5 19.5 L 19 19.5 L 19 15.5";
+        stroke: root.icon-color;
+        stroke-width: root.stroke-w;
+        fill: transparent;
+    }
+
+    if kind == "download": Path {
+        width: 100%; height: 100%;
+        viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 12 4 L 12 15 M 7.5 10.5 L 12 15 L 16.5 10.5 M 5 15.5 L 5 19.5 L 19 19.5 L 19 15.5";
+        stroke: root.icon-color;
+        stroke-width: root.stroke-w;
+        fill: transparent;
+    }
+
+    if kind == "trash": Path {
+        width: 100%; height: 100%;
+        viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 4.5 7 L 19.5 7 M 9.5 7 L 9.5 4.5 L 14.5 4.5 L 14.5 7 M 6.5 7 L 7.5 19.5 L 16.5 19.5 L 17.5 7 M 10.5 11 L 10.5 16 M 13.5 11 L 13.5 16";
+        stroke: root.icon-color;
+        stroke-width: root.stroke-w;
+        fill: transparent;
+    }
+
+    if kind == "eye": Path {
+        width: 100%; height: 100%;
+        viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 2.5 12 Q 12 4.5 21.5 12 Q 12 19.5 2.5 12 Z M 9.5 12 A 2.5 2.5 0 1 0 14.5 12 A 2.5 2.5 0 1 0 9.5 12";
+        stroke: root.icon-color;
+        stroke-width: root.stroke-w;
+        fill: transparent;
+    }
+
+    if kind == "eye-off": Path {
+        width: 100%; height: 100%;
+        viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 2.5 12 Q 12 4.5 21.5 12 Q 12 19.5 2.5 12 Z M 4.5 4.5 L 19.5 19.5";
+        stroke: root.icon-color;
+        stroke-width: root.stroke-w;
+        fill: transparent;
+    }
+
+    if kind == "edit": Path {
+        width: 100%; height: 100%;
+        viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 15.5 4.5 L 19.5 8.5 L 8.5 19.5 L 4.5 19.5 L 4.5 15.5 Z M 13.5 6.5 L 17.5 10.5";
+        stroke: root.icon-color;
+        stroke-width: root.stroke-w;
+        fill: transparent;
+    }
+
+    if kind == "view-compact": Path {
+        width: 100%; height: 100%;
+        viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 4 7 L 20 7 M 4 12 L 20 12 M 4 17 L 20 17";
+        stroke: root.icon-color;
+        stroke-width: root.stroke-w;
+        fill: transparent;
+    }
+
+    if kind == "view-cards": Path {
+        width: 100%; height: 100%;
+        viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 4 4.5 L 20 4.5 L 20 10.5 L 4 10.5 Z M 4 13.5 L 20 13.5 L 20 19.5 L 4 19.5 Z";
+        stroke: root.icon-color;
+        stroke-width: root.stroke-w;
+        fill: transparent;
+    }
+
+    if kind == "sort": Path {
+        width: 100%; height: 100%;
+        viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 8 5 L 8 19 M 4.5 8.5 L 8 5 L 11.5 8.5 M 16 19 L 16 5 M 12.5 15.5 L 16 19 L 19.5 15.5";
+        stroke: root.icon-color;
+        stroke-width: root.stroke-w;
+        fill: transparent;
+    }
+
+    if kind == "check": Path {
+        width: 100%; height: 100%;
+        viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 5 12.5 L 9.8 17.2 L 19.2 7.2";
+        stroke: root.icon-color;
+        stroke-width: 2.2px;
+        fill: transparent;
+    }
+
+    if kind == "checklist": Path {
+        width: 100%; height: 100%;
+        viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 4.5 4.5 L 19.5 4.5 L 19.5 19.5 L 4.5 19.5 Z M 8 12.2 L 10.8 15 L 16.2 9.2";
+        stroke: root.icon-color;
+        stroke-width: root.stroke-w;
+        fill: transparent;
+    }
+
+    if kind == "link" || kind == "arrow-up-right": Path {
+        width: 100%; height: 100%;
+        viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 7 17 L 17 7 M 9 7 L 17 7 L 17 15";
+        stroke: root.icon-color;
+        stroke-width: root.stroke-w;
+        fill: transparent;
+    }
+
+    if kind == "arrow-down-left": Path {
+        width: 100%; height: 100%;
+        viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 17 7 L 7 17 M 15 17 L 7 17 L 7 9";
+        stroke: root.icon-color;
+        stroke-width: root.stroke-w;
+        fill: transparent;
+    }
+
+    if kind == "more-vertical": Path {
+        width: 100%; height: 100%;
+        viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 12 4.5 A 1.4 1.4 0 1 0 12 7.3 A 1.4 1.4 0 1 0 12 4.5 M 12 10.6 A 1.4 1.4 0 1 0 12 13.4 A 1.4 1.4 0 1 0 12 10.6 M 12 16.7 A 1.4 1.4 0 1 0 12 19.5 A 1.4 1.4 0 1 0 12 16.7";
+        stroke: transparent;
+        fill: root.icon-color;
+    }
+
+    if kind == "chevron-down": Path {
+        width: 100%; height: 100%;
+        viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 6.5 9.5 L 12 15 L 17.5 9.5";
+        stroke: root.icon-color;
+        stroke-width: root.stroke-w;
+        fill: transparent;
+    }
+
+    if kind == "chevron-up": Path {
+        width: 100%; height: 100%;
+        viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 6.5 14.5 L 12 9 L 17.5 14.5";
+        stroke: root.icon-color;
+        stroke-width: root.stroke-w;
+        fill: transparent;
+    }
+
+    if kind == "chevron-left": Path {
+        width: 100%; height: 100%;
+        viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 14.5 6 L 8.5 12 L 14.5 18";
+        stroke: root.icon-color;
+        stroke-width: root.stroke-w;
+        fill: transparent;
+    }
+
+    if kind == "chevron-right": Path {
+        width: 100%; height: 100%;
+        viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 9.5 6 L 15.5 12 L 9.5 18";
+        stroke: root.icon-color;
+        stroke-width: root.stroke-w;
+        fill: transparent;
+    }
+
+    if kind == "plus": Path {
+        width: 100%; height: 100%;
+        viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 12 5 L 12 19 M 5 12 L 19 12";
+        stroke: root.icon-color;
+        stroke-width: 2.1px;
+        fill: transparent;
+    }
+
+    if kind == "minus": Path {
+        width: 100%; height: 100%;
+        viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 5 12 L 19 12";
+        stroke: root.icon-color;
+        stroke-width: 2.1px;
+        fill: transparent;
+    }
+
+    if kind == "lock": Path {
+        width: 100%; height: 100%;
+        viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 6 11 L 18 11 L 18 20 L 6 20 Z M 8.5 11 L 8.5 7.5 A 3.5 3.5 0 1 1 15.5 7.5 L 15.5 11 M 12 14.5 L 12 16.8";
+        stroke: root.icon-color;
+        stroke-width: root.stroke-w;
+        fill: transparent;
+    }
+
+    if kind == "alert": Path {
+        width: 100%; height: 100%;
+        viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 12 4 A 8 8 0 1 0 12 20 A 8 8 0 1 0 12 4 M 12 8.2 L 12 12.8 M 12 15.6 A 0.7 0.7 0 1 0 12 17 A 0.7 0.7 0 1 0 12 15.6";
+        stroke: root.icon-color;
+        stroke-width: root.stroke-w;
+        fill: transparent;
+    }
+}
+
 export component TagChip inherits Rectangle {
     in property <string> label;
     in property <color> dot-color: Theme.accent;
     in property <bool> active: false;
     in property <bool> show-dot: true;
+    in property <string> leading-icon-kind: "";
+    in property <int> chevron: 0; // 0 = none, 1 = down, 2 = up
     in property <bool> enabled: true;
     in property <string> a11y-label: label;
     callback clicked();
@@ -12,6 +285,7 @@ export component TagChip inherits Rectangle {
     height: Theme.touch-min;
     min-width: Theme.touch-min;
     preferred-width: max(Theme.touch-min, chip-row.preferred-width);
+    horizontal-stretch: 0;
     background: transparent;
 
     accessible-role: button;
@@ -35,19 +309,26 @@ export component TagChip inherits Rectangle {
         opacity: root.enabled ? 1.0 : 0.45;
         background: !root.enabled ? Theme.surface-alt
             : ta.pressed ? (active ? Theme.accent-soft.darker(0.12) : Theme.border)
-            : (active ? Theme.accent-soft : Theme.surface-alt);
-        border-width: active ? 1px : 0px;
-        border-color: active ? Theme.accent.with-alpha(0.45) : transparent;
+            : (active ? Theme.accent-soft : Theme.surface);
+        border-width: 1px;
+        border-color: active ? Theme.accent.with-alpha(0.45) : Theme.border-subtle;
 
         animate background { duration: 100ms; }
 
         chip-row := HorizontalLayout {
             padding-left: 12px;
-            padding-right: 12px;
+            padding-right: chevron > 0 ? 10px : 12px;
             spacing: 6px;
             alignment: center;
 
-            if show-dot: Rectangle {
+            if leading-icon-kind != "": VectorIcon {
+                kind: root.leading-icon-kind;
+                icon-size: 13px;
+                icon-color: !root.enabled ? Theme.text-muted : (active ? Theme.accent-text : dot-color);
+                y: (parent.height - self.height) / 2;
+            }
+
+            if leading-icon-kind == "" && show-dot: Rectangle {
                 width: 8px;
                 height: 8px;
                 border-radius: 4px;
@@ -57,7 +338,6 @@ export component TagChip inherits Rectangle {
 
             Text {
                 text: label;
-                // Selection is shown by surface + border; keep labels neutral so semantic dots stay readable.
                 color: !root.enabled ? Theme.text-muted : (active ? Theme.text-primary : Theme.text-secondary);
                 font-size: Theme.fs-small;
                 font-weight: active ? 700 : 500;
@@ -65,6 +345,13 @@ export component TagChip inherits Rectangle {
                 min-width: 0px;
                 overflow: elide;
                 accessible-role: none;
+            }
+
+            if chevron > 0: VectorIcon {
+                kind: chevron == 2 ? "chevron-up" : "chevron-down";
+                icon-size: 14px;
+                icon-color: active ? Theme.accent-text : Theme.text-muted;
+                y: (parent.height - self.height) / 2;
             }
         }
     }
@@ -79,17 +366,28 @@ export component TagChip inherits Rectangle {
 
 export component ActionPill inherits Rectangle {
     in property <string> label;
+    in property <string> icon-kind: "";
     in property <bool> primary: false;
     in property <bool> danger: false;
+    in property <bool> subtle: false;
     in property <bool> enabled: true;
     in property <string> a11y-label: label;
     callback clicked();
 
-    property <color> base-bg: danger ? Theme.danger-soft : (primary ? Theme.accent : Theme.surface-alt);
+    property <color> base-bg: danger ? Theme.danger-soft
+        : primary ? Theme.accent
+        : subtle ? Theme.surface
+        : Theme.surface-alt;
+    property <color> fg-color: !root.enabled ? Theme.text-muted
+        : danger ? Theme.danger
+        : primary ? Theme.on-accent
+        : subtle ? Theme.text-secondary
+        : Theme.text-primary;
 
     height: Theme.touch-min;
     min-width: Theme.touch-min;
     preferred-width: max(Theme.touch-min, pill-row.preferred-width);
+    horizontal-stretch: 0;
     background: transparent;
 
     accessible-role: button;
@@ -112,26 +410,33 @@ export component ActionPill inherits Rectangle {
         background: !root.enabled ? Theme.surface-alt
             : ta.pressed ? base-bg.darker(0.15)
             : base-bg;
-        border-width: danger ? 1px : 0px;
-        border-color: danger ? Theme.danger.with-alpha(0.4) : transparent;
+        border-width: danger ? 1px : (subtle && !primary ? 1px : 0px);
+        border-color: danger ? Theme.danger.with-alpha(0.35)
+            : (subtle && !primary ? Theme.border-subtle : transparent);
 
         animate background { duration: 100ms; }
 
         pill-row := HorizontalLayout {
-            padding-left: 14px;
+            padding-left: icon-kind != "" ? 12px : 14px;
             padding-right: 14px;
+            spacing: 6px;
             alignment: center;
+
+            if icon-kind != "": VectorIcon {
+                kind: root.icon-kind;
+                icon-size: 15px;
+                icon-color: root.fg-color;
+                y: (parent.height - self.height) / 2;
+            }
 
             Text {
                 text: label;
-                color: !root.enabled ? Theme.text-muted
-                    : danger ? Theme.danger
-                    : (primary ? Theme.on-accent : Theme.text-primary);
+                color: root.fg-color;
                 font-size: Theme.fs-small;
-                font-weight: 700;
+                font-weight: subtle && !primary ? 600 : 700;
                 horizontal-alignment: center;
                 vertical-alignment: center;
-                horizontal-stretch: 1;
+                horizontal-stretch: icon-kind != "" ? 0 : 1;
                 min-width: 0px;
                 overflow: elide;
                 accessible-role: none;
@@ -148,15 +453,24 @@ export component ActionPill inherits Rectangle {
 }
 
 export component IconActionButton inherits Rectangle {
-    in property <string> icon-text;
+    in property <string> icon-text: "";
+    in property <string> icon-kind: "";
+    in property <length> icon-size: 18px;
     in property <string> a11y-label;
     in property <bool> primary: false;
     in property <bool> danger: false;
     in property <bool> active: false;
+    in property <bool> subtle-border: false;
     in property <bool> enabled: true;
     in property <length> visual-size: 40px;
     in property <color> surface-bg: transparent;
     callback clicked();
+
+    property <color> fg-color: !root.enabled ? Theme.text-muted
+        : danger ? Theme.danger
+        : primary ? Theme.on-accent
+        : active ? Theme.accent-text
+        : Theme.text-secondary;
 
     width: Theme.touch-min;
     height: Theme.touch-min;
@@ -181,16 +495,22 @@ export component IconActionButton inherits Rectangle {
         background: !root.enabled ? surface-bg
             : ta.pressed ? (danger ? Theme.danger-soft : primary ? Theme.accent.darker(0.15) : Theme.border)
             : (primary ? Theme.accent : active ? Theme.accent-soft : danger ? Theme.danger-soft.with-alpha(0.5) : surface-bg);
+        border-width: subtle-border && !primary && !active && !danger ? 1px : 0px;
+        border-color: Theme.border-subtle;
 
         animate background { duration: 100ms; }
 
-        Text {
+        if icon-kind != "": VectorIcon {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            kind: root.icon-kind;
+            icon-size: root.icon-size;
+            icon-color: root.fg-color;
+        }
+
+        if icon-kind == "": Text {
             text: icon-text;
-            color: !root.enabled ? Theme.text-muted
-                : danger ? Theme.danger
-                : primary ? Theme.on-accent
-                : active ? Theme.accent-text
-                : Theme.text-secondary;
+            color: root.fg-color;
             font-size: Theme.fs-icon;
             font-weight: 700;
             horizontal-alignment: center;
@@ -246,27 +566,33 @@ export component NavTabButton inherits Rectangle {
                 animate background { duration: 100ms; }
 
                 Rectangle {
-                    x: (parent.width - 24px) / 2;
-                    y: (parent.height - 24px) / 2;
-                    width: 24px;
-                    height: 24px;
+                    x: (parent.width - 22px) / 2;
+                    y: (parent.height - 22px) / 2;
+                    width: 22px;
+                    height: 22px;
                     background: transparent;
 
                     if icon-kind == 0: Path {
-                        commands: "M 6 3 L 14 3 L 18 7 L 18 21 L 6 21 Z M 14 3 L 14 7 L 18 7";
+                        width: 100%; height: 100%;
+                        viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+                        commands: "M 6 3 L 14 3 L 18 7 L 18 21 L 6 21 Z M 14 3 L 14 7 L 18 7 M 9 12 L 15 12 M 9 16 L 13 16";
                         stroke: active ? Theme.accent-text : Theme.text-muted;
                         stroke-width: 1.8px;
                         fill: transparent;
                     }
 
                     if icon-kind == 1: Path {
-                        commands: "M 5 4 L 19 4 L 19 20 L 5 20 Z M 8 12 L 11 15 L 16 9";
+                        width: 100%; height: 100%;
+                        viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+                        commands: "M 5 4 L 19 4 L 19 20 L 5 20 Z M 8.5 12.2 L 11.2 15 L 16 9.5";
                         stroke: active ? Theme.accent-text : Theme.text-muted;
                         stroke-width: 1.8px;
                         fill: transparent;
                     }
 
                     if icon-kind == 2: Path {
+                        width: 100%; height: 100%;
+                        viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
                         commands: "M 4 8 L 20 8 M 4 16 L 20 16 M 6.5 8 A 2.5 2.5 0 1 0 11.5 8 A 2.5 2.5 0 1 0 6.5 8 M 12.5 16 A 2.5 2.5 0 1 0 17.5 16 A 2.5 2.5 0 1 0 12.5 16";
                         stroke: active ? Theme.accent-text : Theme.text-muted;
                         stroke-width: 1.8px;
@@ -327,6 +653,7 @@ export component NavTabButton inherits Rectangle {
 
 export component SectionHeader inherits HorizontalLayout {
     in property <string> title;
+    in property <string> icon-kind: "";
     in property <int> count: -1;
 
     padding-top: 4px;
@@ -334,6 +661,13 @@ export component SectionHeader inherits HorizontalLayout {
     padding-left: 4px;
     spacing: 6px;
     alignment: start;
+
+    if icon-kind != "": VectorIcon {
+        kind: root.icon-kind;
+        icon-size: 13px;
+        icon-color: Theme.accent-text;
+        y: (parent.height - self.height) / 2;
+    }
 
     Text {
         text: title;
@@ -401,14 +735,12 @@ export component SwatchCircle inherits Rectangle {
         border-color: selected ? (Theme.dark-mode ? Theme.text-primary : Theme.text-secondary) : Theme.text-primary;
         opacity: root.enabled ? (ta.pressed ? 0.85 : 1.0) : 0.45;
 
-        if selected: Text {
-            text: "✓";
-            color: check-color;
-            font-size: Theme.fs-body;
-            font-weight: 800;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-            accessible-role: none;
+        if selected: VectorIcon {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            kind: "check";
+            icon-size: 16px;
+            icon-color: check-color;
         }
     }
 
@@ -425,10 +757,12 @@ export component StyledInput inherits Rectangle {
     in property <string> placeholder: "";
     in property <string> a11y-label: placeholder;
     in property <string> leading-icon: "";
+    in property <string> leading-icon-kind: "";
     in property <bool> show-clear: true;
     in property <bool> enabled: true;
     in property <bool> is-password: false;
     in property <bool> allow-toggle-password: false;
+    in property <bool> subtle: false;
     in property <string> clear-a11y-label: "Clear";
     in property <string> toggle-pw-a11y-label: "Toggle password visibility";
     in property <color> bg-color: Theme.surface-alt;
@@ -448,20 +782,27 @@ export component StyledInput inherits Rectangle {
         ti.focus();
     }
 
-    min-height: Theme.touch-min;
+    min-height: subtle ? 42px : Theme.touch-min;
     border-radius: flat ? 0px : corner-radius;
-    background: flat ? transparent : bg-color;
+    background: flat ? transparent : (subtle ? Theme.surface-subtle : bg-color);
     clip: true;
     border-width: flat ? 0px : (ti.has-focus ? 1.5px : 1px);
-    border-color: ti.has-focus ? Theme.accent : Theme.border;
+    border-color: ti.has-focus ? Theme.accent.with-alpha(0.75) : (subtle ? Theme.border-subtle : Theme.border.with-alpha(0.65));
     opacity: root.enabled ? 1.0 : 0.55;
 
     HorizontalLayout {
         padding-left: flat ? 0px : 14px;
-        padding-right: flat ? 0px : ((show-clear && text != "" && !is-password) || allow-toggle-password ? 4px : 14px);
+        padding-right: flat ? 0px : ((show-clear && text != "" && !is-password) || allow-toggle-password ? 2px : 14px);
         spacing: 8px;
 
-        if leading-icon != "": Text {
+        if leading-icon-kind != "": VectorIcon {
+            kind: root.leading-icon-kind;
+            icon-size: 16px;
+            icon-color: ti.has-focus ? Theme.accent-text : Theme.text-muted;
+            y: (parent.height - self.height) / 2;
+        }
+
+        if leading-icon-kind == "" && leading-icon != "": Text {
             text: leading-icon;
             color: Theme.text-muted;
             font-size: Theme.fs-icon;
@@ -510,7 +851,9 @@ export component StyledInput inherits Rectangle {
         }
 
         if allow-toggle-password: IconActionButton {
-            icon-text: show-pw ? "◎" : "●";
+            icon-kind: show-pw ? "eye-off" : "eye";
+            icon-size: 17px;
+            visual-size: 36px;
             a11y-label: root.toggle-pw-a11y-label;
             active: show-pw;
             enabled: root.enabled;
@@ -518,7 +861,9 @@ export component StyledInput inherits Rectangle {
         }
 
         if show-clear && text != "" && !is-password: IconActionButton {
-            icon-text: "✕";
+            icon-kind: "close";
+            icon-size: 16px;
+            visual-size: 34px;
             a11y-label: root.clear-a11y-label;
             enabled: root.enabled;
             clicked => {
@@ -623,13 +968,20 @@ export component MarkdownTextEdit inherits Rectangle {
     in property <string> placeholder: "";
     in property <string> a11y-label: placeholder;
     in property <bool> enabled: true;
+    in property <int> focus-seq: 0;
     out property <bool> has-focus <=> ti.has-focus;
     callback edited(string);
 
+    changed focus-seq => {
+        if (root.focus-seq > 0 && root.enabled) {
+            ti.focus();
+        }
+    }
+
     border-radius: 16px;
     background: Theme.surface;
-    border-width: ti.has-focus ? 1.5px : 1px;
-    border-color: ti.has-focus ? Theme.accent : Theme.border.with-alpha(0.7);
+    border-width: 1px;
+    border-color: ti.has-focus ? Theme.accent.with-alpha(0.45) : Theme.border-subtle;
     clip: true;
 
     flick := Flickable {
@@ -637,7 +989,7 @@ export component MarkdownTextEdit inherits Rectangle {
         height: 100%;
         interactive: true;
         viewport-width: self.width;
-        viewport-height: max(self.height, ti.preferred-height + 24px);
+        viewport-height: max(self.height, ti.preferred-height + 28px);
 
         TouchArea {
             width: parent.width;
@@ -647,9 +999,9 @@ export component MarkdownTextEdit inherits Rectangle {
         }
 
         if root.text == "" && root.placeholder != "": Text {
-            x: 14px;
-            y: 12px;
-            width: parent.width - 28px;
+            x: 16px;
+            y: 14px;
+            width: parent.width - 32px;
             text: root.placeholder;
             color: Theme.text-muted;
             font-size: Theme.fs-body;
@@ -658,10 +1010,10 @@ export component MarkdownTextEdit inherits Rectangle {
         }
 
         ti := TextInput {
-            x: 14px;
-            y: 12px;
-            width: parent.width - 28px;
-            height: max(flick.height - 24px, self.preferred-height);
+            x: 16px;
+            y: 14px;
+            width: parent.width - 32px;
+            height: max(flick.height - 28px, self.preferred-height);
             text <=> root.text;
             enabled <=> root.enabled;
             single-line: false;
@@ -730,7 +1082,7 @@ export component ConfirmModal inherits Rectangle {
                 border-radius: 24px;
                 background: Theme.surface;
                 border-width: 1px;
-                border-color: Theme.border;
+                border-color: Theme.border-subtle;
                 clip: true;
 
                 TouchArea { /* absorb taps */ }

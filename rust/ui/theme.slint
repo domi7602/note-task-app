@@ -6,8 +6,10 @@ export global Theme {
     // Calm slate neutrals (dark) / soft paper neutrals (light)
     out property <color> bg: dark-mode ? #0E1015 : #F3F5F9;
     out property <color> surface: dark-mode ? #161922 : #FFFFFF;
+    out property <color> surface-subtle: dark-mode ? #13161F : #EBEFF6;
     out property <color> surface-alt: dark-mode ? #1F2330 : #E9ECF3;
-    out property <color> border: dark-mode ? #2A2F3E : #D5DAE6;
+    out property <color> border: dark-mode ? #262B3A : #D8DDE8;
+    out property <color> border-subtle: dark-mode ? #FFFFFF12 : #0F172A12;
     out property <color> nav-bg: dark-mode ? #12141B : #FFFFFF;
 
     out property <color> text-primary: dark-mode ? #F4F5FA : #14161F;
@@ -62,6 +64,7 @@ export global Theme {
     out property <length> fs-title: font-scale-index == 0 ? 21px : font-scale-index == 2 ? 28px : 24px;
     out property <length> fs-heading: font-scale-index == 0 ? 15px : font-scale-index == 2 ? 20px : 17px;
     out property <length> fs-body: font-scale-index == 0 ? 13px : font-scale-index == 2 ? 17px : 15px;
+    out property <length> fs-snippet: font-scale-index == 0 ? 12px : font-scale-index == 2 ? 15.5px : 13.5px;
     out property <length> fs-small: font-scale-index == 0 ? 11px : font-scale-index == 2 ? 15px : 13px;
     out property <length> fs-caption: font-scale-index == 0 ? 10px : font-scale-index == 2 ? 13px : 12px;
     out property <length> fs-badge: font-scale-index == 0 ? 10px : font-scale-index == 2 ? 12px : 10.5px;
