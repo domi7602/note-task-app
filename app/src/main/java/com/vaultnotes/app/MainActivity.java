@@ -875,7 +875,7 @@ public class MainActivity extends NativeActivity {
         }
     }
 
-    public void cancelReminder(long taskId) {
+    public boolean cancelReminder(long taskId) {
         try {
             AlarmManager am = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
             if (am != null) {
@@ -903,15 +903,17 @@ public class MainActivity extends NativeActivity {
                 }
             }
             ReminderReceiver.removeScheduledAlarm(this, taskId);
-            ReminderReceiver.stopAlarmIfMatching(this, taskId);
+            boolean alarmStopped = ReminderReceiver.stopAlarmIfMatching(this, taskId);
+            boolean reminderCancelled = ReminderReceiver.cancelTaskReminderNotification(this, taskId);
             Log.i("VaultNotes", "Cancelled reminder for task " + taskId);
+            return alarmStopped && reminderCancelled;
         } catch (Exception e) {
             Log.e("VaultNotes", "Failed to cancel reminder for task " + taskId, e);
+            return false;
         }
     }
 
-    public void cancelEventReminder(long eventId) {
-        if (eventId < 0) return;
+    public boolean cancelEventReminder(long eventId) {
         try {
             AlarmManager am = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
             if (am != null) {
@@ -928,14 +930,13 @@ public class MainActivity extends NativeActivity {
                     pi.cancel();
                 }
             }
-            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-            if (nm != null) {
-                nm.cancel(ReminderReceiver.eventScopedId(ReminderReceiver.KIND_REMINDER_NOTIF, eventId));
-            }
+            boolean reminderCancelled = ReminderReceiver.cancelEventReminderNotification(this, eventId);
             ReminderReceiver.removeScheduledEvent(this, eventId);
             Log.i("VaultNotes", "Cancelled reminder for event " + eventId);
+            return reminderCancelled;
         } catch (Exception e) {
             Log.e("VaultNotes", "Failed to cancel reminder for event " + eventId, e);
+            return false;
         }
     }
 

@@ -6,10 +6,10 @@ pub mod models;
 pub mod vault;
 
 use crate::crypto::CryptoError;
-use crate::db::{VaultDb, VaultError};
+use crate::db::{VaultDb, VaultError, KV_TASK_CATEGORY_ID, KV_TASK_FILTER};
 use crate::models::{
-    parse_hex_color, AppSettings, BlockKind, Category, EventItem, MarkdownBlock, Note, Priority,
-    TaskFilter, TaskItem, TaskRecurrence, TextSegment,
+    parse_hex_color, AppSettings, BlockKind, Category, EventItem, ImportSummary, MarkdownBlock,
+    Note, Priority, TaskFilter, TaskItem, TaskRecurrence, TextSegment,
 };
 use crate::vault::{
     append_markdown_snippet, count_markdown_checkboxes, extract_markdown_todos, extract_tags,
@@ -21,7 +21,10 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use zeroize::Zeroizing;
 
 slint::include_modules!();
 
@@ -37,8 +40,6 @@ const SWATCH_HEXES: [&str; 6] = [
 const KV_ACTIVE_TAB: &str = "ui.active_tab";
 const KV_COMPACT_NOTES: &str = "ui.compact_notes";
 const KV_NOTE_SORT_ALPHA: &str = "ui.note_sort_alpha";
-const KV_TASK_FILTER: &str = "ui.task_filter";
-const KV_TASK_CATEGORY_ID: &str = "ui.task_category_id";
 const KV_LANGUAGE_EXPLICIT: &str = "ui.language_explicit";
 
 fn now_unix_secs() -> i64 {
@@ -556,6 +557,11 @@ struct TrashUiSnapshot {
     count: i32,
 }
 
+struct ImportWorkerResult {
+    db: VaultDb,
+    result: Result<ImportSummary, VaultError>,
+}
+
 struct AppState {
     db: Option<VaultDb>,
     categories: Vec<Category>,
@@ -618,6 +624,9 @@ struct AppState {
     // SAF async operation tracking & cached Android poll state
     saf_export_pending: bool,
     saf_import_pending: bool,
+    pending_import_json: Option<Zeroizing<String>>,
+    import_in_progress: bool,
+    import_worker_rx: Option<mpsc::Receiver<ImportWorkerResult>>,
     last_insets: Option<(i32, i32, i32)>,
     last_perms: Option<(bool, bool, bool)>,
 }
@@ -675,6 +684,9 @@ impl AppState {
             toast_seq: 0,
             saf_export_pending: false,
             saf_import_pending: false,
+            pending_import_json: None,
+            import_in_progress: false,
+            import_worker_rx: None,
             last_insets: None,
             last_perms: None,
         }
@@ -720,6 +732,10 @@ impl AppState {
         let Some(ref db) = self.db else {
             return Ok(());
         };
+
+        if drain_pending_reminder_cancellations(db, 500, 1) > 0 {
+            log::warn!("Some stale reminder cancellations will be retried on a later start");
+        }
 
         if let Ok(settings) = db.load_settings() {
             self.settings = settings;
@@ -788,14 +804,7 @@ impl AppState {
         }
     }
 
-    fn clear_decrypted_memory(&mut self) {
-        self.notes.clear();
-        self.tasks.clear();
-        self.events.clear();
-        self.categories.clear();
-        self.deleted_notes_count = 0;
-        self.deleted_tasks_count = 0;
-        self.deleted_events_count = 0;
+    fn prepare_for_vault_replacement(&mut self) {
         self.editing_note_id = None;
         self.editor_dirty = false;
         self.editor_edit_seq = self.editor_edit_seq.wrapping_add(1);
@@ -804,7 +813,146 @@ impl AppState {
         self.task_edit_due_date.clear();
         self.task_edit_due_time.clear();
         self.task_edit_due_label_raw.clear();
+        self.quick_schedule = None;
+        self.cal_snapshot = None;
         self.pending_undo = None;
+    }
+
+    fn clear_decrypted_memory(&mut self) {
+        self.notes.clear();
+        self.tasks.clear();
+        self.events.clear();
+        self.categories.clear();
+        self.deleted_notes_count = 0;
+        self.deleted_tasks_count = 0;
+        self.deleted_events_count = 0;
+        self.prepare_for_vault_replacement();
+        self.pending_import_json = None;
+    }
+
+    fn stage_vault_import(&mut self, json: String) -> Result<ImportSummary, VaultError> {
+        self.pending_import_json = None;
+        let db = self
+            .db
+            .as_ref()
+            .ok_or_else(|| VaultError::InvalidInput("Database unavailable".to_string()))?;
+        let summary = db.preview_vault_json(&json)?;
+        self.pending_import_json = Some(Zeroizing::new(json));
+        Ok(summary)
+    }
+
+    fn take_pending_import(&mut self) -> Option<Zeroizing<String>> {
+        self.pending_import_json.take()
+    }
+
+    fn cancel_pending_import(&mut self) {
+        self.pending_import_json = None;
+    }
+
+    #[cfg(test)]
+    fn confirm_pending_import(&mut self) -> Result<ImportSummary, VaultError> {
+        let json = self.take_pending_import().ok_or_else(|| {
+            VaultError::InvalidInput("No backup is awaiting confirmation".to_string())
+        })?;
+        let db = self
+            .db
+            .as_ref()
+            .ok_or_else(|| VaultError::InvalidInput("Database unavailable".to_string()))?;
+        let summary = perform_vault_import(db, &json)?;
+        self.clear_decrypted_memory();
+        self.note_search.clear();
+        self.selected_note_category = 0;
+        self.task_filter = TaskFilter::Open;
+        self.selected_task_category = 0;
+        self.task_search.clear();
+        Ok(summary)
+    }
+
+    fn start_pending_import_worker(&mut self) -> Result<(), VaultError> {
+        if self.import_in_progress {
+            return Err(VaultError::InvalidInput(
+                "A backup import is already running".to_string(),
+            ));
+        }
+        let json = self.take_pending_import().ok_or_else(|| {
+            VaultError::InvalidInput("No backup is awaiting confirmation".to_string())
+        })?;
+        let Some(db) = self.db.take() else {
+            self.pending_import_json = Some(json);
+            return Err(VaultError::InvalidInput("Database unavailable".to_string()));
+        };
+        let (tx, rx) = mpsc::channel();
+        let payload = Arc::new(Mutex::new(Some((db, json))));
+        let worker_payload = payload.clone();
+        let worker = thread::Builder::new()
+            .name("vaultnotes-import".to_string())
+            .spawn(move || {
+                let (db, json) = worker_payload
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .take()
+                    .expect("import payload missing");
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    perform_vault_import(&db, &json)
+                }))
+                .unwrap_or_else(|_| {
+                    Err(VaultError::InvalidInput(
+                        "Backup import worker stopped unexpectedly".to_string(),
+                    ))
+                });
+                let _ = tx.send(ImportWorkerResult { db, result });
+            });
+        let worker = match worker {
+            Ok(worker) => worker,
+            Err(err) => {
+                if let Some((db, json)) = payload
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .take()
+                {
+                    self.db = Some(db);
+                    self.pending_import_json = Some(json);
+                }
+                return Err(VaultError::InvalidInput(format!(
+                    "Could not start backup import: {err}"
+                )));
+            }
+        };
+        drop(worker);
+        self.clear_decrypted_memory();
+        self.import_in_progress = true;
+        self.import_worker_rx = Some(rx);
+        Ok(())
+    }
+
+    fn poll_import_worker(&mut self) -> Option<Result<ImportSummary, VaultError>> {
+        let rx = self.import_worker_rx.as_ref()?;
+        match rx.try_recv() {
+            Ok(completed) => {
+                self.db = Some(completed.db);
+                self.import_in_progress = false;
+                self.import_worker_rx = None;
+                Some(completed.result)
+            }
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.import_in_progress = false;
+                self.import_worker_rx = None;
+                Some(Err(VaultError::InvalidInput(
+                    "Backup import worker stopped unexpectedly".to_string(),
+                )))
+            }
+        }
+    }
+
+    fn reload_after_vault_import(&mut self) -> Result<(), String> {
+        match self.reload_all() {
+            Ok(()) => Ok(()),
+            Err(msg) => {
+                self.clear_decrypted_memory();
+                Err(msg)
+            }
+        }
     }
 
     fn reload_all(&mut self) -> Result<(), String> {
@@ -1081,26 +1229,7 @@ impl AppState {
     }
 
     fn schedule_event_reminder_if_needed(&self, event: &EventItem) -> Option<bool> {
-        if event.remind_lead_min < 0 {
-            return None;
-        }
-        let (Some((year, month, day)), Some((hour, minute))) = (
-            calendar::parse_date_ymd(&event.event_date),
-            calendar::parse_time_hm(&event.event_time),
-        ) else {
-            return None;
-        };
-        Some(android_bridge::schedule_event_reminder(
-            event.id,
-            &event.title,
-            year,
-            month,
-            day,
-            hour,
-            minute,
-            event.remind_lead_min,
-            self.is_de(),
-        ))
+        Self::schedule_event_reminder_if_needed_with_language(event, self.is_de())
     }
 
     fn save_event_fields(
@@ -1719,55 +1848,35 @@ impl AppState {
     }
 
     fn reschedule_all_pending_reminders(&self) {
-        if self.vault_locked {
-            return;
+        if let Some(ref db) = self.db {
+            reschedule_db_reminders(db);
         }
-        let Some(ref db) = self.db else {
-            return;
+    }
+
+    fn schedule_event_reminder_if_needed_with_language(
+        event: &EventItem,
+        is_de: bool,
+    ) -> Option<bool> {
+        if event.remind_lead_min < 0 {
+            return None;
+        }
+        let (Some((year, month, day)), Some((hour, minute))) = (
+            calendar::parse_date_ymd(&event.event_date),
+            calendar::parse_time_hm(&event.event_time),
+        ) else {
+            return None;
         };
-        let is_de = self.is_de();
-        match db.list_pending_reminders() {
-            Ok(reminders) => {
-                for r in reminders {
-                    if let (Some((y, m, d)), Some((h, min))) = (
-                        calendar::parse_date_ymd(&r.due_date),
-                        calendar::parse_time_hm(&r.due_time),
-                    ) {
-                        let ok = android_bridge::schedule_reminder(
-                            r.task_id,
-                            &r.title,
-                            y,
-                            m,
-                            d,
-                            h,
-                            min,
-                            r.remind_lead_min,
-                            is_de,
-                            r.is_alarm,
-                        );
-                        if !ok {
-                            log::debug!(
-                                "Pending reminder for task {} not scheduled (past or non-Android)",
-                                r.task_id
-                            );
-                        }
-                    }
-                }
-            }
-            Err(e) => {
-                log::warn!("Failed to list pending reminders: {e}");
-            }
-        }
-        for event in &self.events {
-            if let Some(scheduled) = self.schedule_event_reminder_if_needed(event) {
-                if !scheduled {
-                    log::debug!(
-                        "Pending reminder for event {} not scheduled (past or non-Android)",
-                        event.id
-                    );
-                }
-            }
-        }
+        Some(android_bridge::schedule_event_reminder(
+            event.id,
+            &event.title,
+            year,
+            month,
+            day,
+            hour,
+            minute,
+            event.remind_lead_min,
+            is_de,
+        ))
     }
 
     fn schedule_task_reminder_if_needed(&self, task: &TaskItem) -> Option<bool> {
@@ -1827,6 +1936,128 @@ impl AppState {
             lead_min: task.remind_lead_min,
             is_alarm: task.is_alarm,
         })
+    }
+}
+
+fn drain_pending_reminder_cancellations(
+    db: &VaultDb,
+    batch_size: usize,
+    max_batches: usize,
+) -> usize {
+    let batch_size = batch_size.max(1);
+    let mut failed = HashSet::new();
+    for _ in 0..max_batches.max(1) {
+        let pending = match db.take_pending_reminder_cancellations(batch_size + failed.len()) {
+            Ok(pending) => pending,
+            Err(err) => {
+                log::warn!("Failed to read pending reminder cancellations: {err}");
+                return failed.len().max(1);
+            }
+        };
+        if pending.is_empty() {
+            return failed.len();
+        }
+        let batch = pending
+            .into_iter()
+            .filter(|key| !failed.contains(key))
+            .take(batch_size)
+            .collect::<Vec<_>>();
+        if batch.is_empty() {
+            return failed.len();
+        }
+        let mut completed = Vec::with_capacity(batch.len());
+        for key @ (is_event, id) in batch {
+            let ok = if is_event {
+                android_bridge::cancel_event_reminder(id)
+            } else {
+                android_bridge::cancel_reminder(id)
+            };
+            if ok {
+                completed.push(key);
+            } else {
+                failed.insert(key);
+            }
+        }
+        if !completed.is_empty() {
+            if let Err(err) = db.complete_pending_reminder_cancellations(&completed) {
+                log::warn!("Failed to acknowledge reminder cancellations: {err}");
+                return failed.len().max(1);
+            }
+        }
+    }
+    db.pending_reminder_cancellation_count()
+        .unwrap_or_else(|_| failed.len().max(1))
+}
+
+fn perform_vault_import(db: &VaultDb, json: &str) -> Result<ImportSummary, VaultError> {
+    let mut summary = db.import_vault_json(json)?;
+    let reminder_failures = drain_pending_reminder_cancellations(db, 500, 40);
+    summary.reminder_cleanup_failures = reminder_failures;
+    if reminder_failures > 0 {
+        log::warn!(
+            "Backup imported, but {reminder_failures} stale reminder cancellations remain queued"
+        );
+    }
+    reschedule_db_reminders(db);
+    Ok(summary)
+}
+
+fn reschedule_db_reminders(db: &VaultDb) {
+    let is_de = db
+        .load_settings()
+        .map(|settings| settings.language_index == 1)
+        .unwrap_or(false);
+    if db.is_vault_locked().unwrap_or(true) {
+        return;
+    }
+    match db.list_pending_reminders() {
+        Ok(reminders) => {
+            for reminder in reminders {
+                if let (Some((year, month, day)), Some((hour, minute))) = (
+                    calendar::parse_date_ymd(&reminder.due_date),
+                    calendar::parse_time_hm(&reminder.due_time),
+                ) {
+                    let scheduled = android_bridge::schedule_reminder(
+                        reminder.task_id,
+                        &reminder.title,
+                        year,
+                        month,
+                        day,
+                        hour,
+                        minute,
+                        reminder.remind_lead_min,
+                        is_de,
+                        reminder.is_alarm,
+                    );
+                    if !scheduled {
+                        log::debug!(
+                            "Pending reminder for task {} not scheduled (past or non-Android)",
+                            reminder.task_id
+                        );
+                    }
+                }
+            }
+        }
+        Err(err) => log::warn!("Failed to list pending reminders: {err}"),
+    }
+    let events = match db.list_events() {
+        Ok(events) => events,
+        Err(err) => {
+            log::warn!("Failed to list event reminders: {err}");
+            return;
+        }
+    };
+    for event in events {
+        if let Some(scheduled) =
+            AppState::schedule_event_reminder_if_needed_with_language(&event, is_de)
+        {
+            if !scheduled {
+                log::debug!(
+                    "Pending reminder for event {} not scheduled (past or non-Android)",
+                    event.id
+                );
+            }
+        }
     }
 }
 
@@ -2019,6 +2250,61 @@ fn apply_open_editor(ui: &MainWindow, snap: OpenEditorSnapshot) {
     ui.set_editor_save_state(0);
     apply_editor_links(ui, snap.links, true);
     ui.set_editor_open(true);
+}
+
+fn close_editors_for_vault_replacement(ui: &MainWindow) {
+    ui.set_editor_open(false);
+    ui.set_editor_note_id(-1);
+    ui.set_editor_title(SharedString::from(""));
+    ui.set_editor_content(SharedString::from(""));
+    ui.set_editor_category_id(1);
+    ui.set_editor_pinned(false);
+    ui.set_editor_focus_body_on_edit(false);
+    ui.set_editor_cat_picker_open(false);
+    ui.set_editor_links_expanded(false);
+    ui.set_editor_confirm_delete(false);
+    ui.set_editor_preview_mode(false);
+    ui.set_editor_preview_blocks(ModelRc::new(
+        VecModel::from(Vec::<MarkdownBlockData>::new()),
+    ));
+    ui.set_editor_tags(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
+    ui.set_editor_outgoing_links(ModelRc::new(VecModel::from(Vec::<LinkedNoteItem>::new())));
+    ui.set_editor_backlinks(ModelRc::new(VecModel::from(Vec::<LinkedNoteItem>::new())));
+    ui.set_can_navigate_back(false);
+    ui.set_editor_save_state(0);
+
+    ui.set_task_edit_open(false);
+    ui.set_task_edit_id(-1);
+    ui.set_task_edit_title(SharedString::from(""));
+    ui.set_task_edit_priority(1);
+    ui.set_task_edit_category_idx(0);
+    ui.set_task_edit_due_label(SharedString::from(""));
+    ui.set_task_edit_recurrence(0);
+    set_task_edit_days(ui, 0);
+    ui.set_task_edit_lead_min(-1);
+    ui.set_task_edit_is_alarm(false);
+
+    ui.set_event_editor_open(false);
+    ui.set_event_edit_id(-1);
+    ui.set_event_edit_title(SharedString::from(""));
+    ui.set_event_edit_category_id(1);
+    ui.set_event_edit_category_name(ui.get_editor_category_name());
+    ui.set_event_edit_category_color(ui.get_editor_category_color());
+    ui.set_event_edit_date(SharedString::from(""));
+    ui.set_event_edit_date_label(SharedString::from(""));
+    apply_event_time_to_ui(ui, "09:00");
+    ui.set_event_edit_lead_min(-1);
+    ui.set_delete_event_confirm_open(false);
+    ui.set_cal_picker_open(false);
+    ui.set_trash_open(false);
+}
+
+fn reset_vault_filter_ui(ui: &MainWindow) {
+    ui.set_note_search(SharedString::from(""));
+    ui.set_selected_note_category(0);
+    ui.set_task_filter(0);
+    ui.set_selected_task_category(0);
+    ui.set_task_search_query(SharedString::from(""));
 }
 
 fn task_edit_days_mask(ui: &MainWindow) -> i32 {
@@ -2582,6 +2868,89 @@ fn sync_insets_and_permissions(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
     }
 }
 
+fn finish_vault_import_if_ready(
+    ui: &MainWindow,
+    state: &Rc<RefCell<AppState>>,
+    toast_timer: &Rc<Timer>,
+) {
+    let result = { state.borrow_mut().poll_import_worker() };
+    let Some(result) = result else {
+        return;
+    };
+
+    let (ui_snap, draft_name, toast, imported) = {
+        let mut s = state.borrow_mut();
+        match result {
+            Ok(summary) => {
+                s.note_search.clear();
+                s.selected_note_category = 0;
+                s.task_filter = TaskFilter::Open;
+                s.selected_task_category = 0;
+                s.task_search.clear();
+                let reload_result = s.reload_after_vault_import();
+                let snap = s.build_ui_snapshot(1);
+                let is_de = s.is_de();
+                let (draft_name, toast) = match reload_result {
+                    Ok(()) => {
+                        let draft = localize_vault_name(&s.settings.vault_name, is_de);
+                        let msg = if is_de {
+                            format!(
+                                "Importiert: {} Kategorien, {} Notizen, {} Aufgaben, {} Termine",
+                                summary.categories, summary.notes, summary.tasks, summary.events
+                            )
+                        } else {
+                            format!(
+                                "Imported: {} categories, {} notes, {} tasks, {} events",
+                                summary.categories, summary.notes, summary.tasks, summary.events
+                            )
+                        };
+                        let msg = if summary.reminder_cleanup_failures > 0 {
+                            if is_de {
+                                format!(
+                                    "{msg} · {} alte Erinnerungen konnten noch nicht storniert werden",
+                                    summary.reminder_cleanup_failures
+                                )
+                            } else {
+                                format!(
+                                    "{msg} · {} stale reminders could not be cancelled yet",
+                                    summary.reminder_cleanup_failures
+                                )
+                            }
+                        } else {
+                            msg
+                        };
+                        (Some(draft), s.make_toast(msg, false, ""))
+                    }
+                    Err(msg) => (None, s.make_toast(msg, true, "")),
+                };
+                (Some(snap), draft_name, toast, true)
+            }
+            Err(err) => {
+                let reload_result = s.reload_after_vault_import();
+                let snap = s.build_ui_snapshot(1);
+                let toast = match reload_result {
+                    Ok(()) => s.make_err_toast(&err),
+                    Err(msg) => s.make_toast(msg, true, ""),
+                };
+                (Some(snap), None, toast, false)
+            }
+        }
+    };
+
+    ui.set_import_in_progress(false);
+    if let Some(snap) = ui_snap {
+        apply_ui_snapshot(ui, snap);
+    }
+    if imported {
+        close_editors_for_vault_replacement(ui);
+        reset_vault_filter_ui(ui);
+    }
+    if let Some(draft) = draft_name {
+        ui.set_vault_name_draft(SharedString::from(draft));
+    }
+    apply_toast(ui, toast_timer, state, toast);
+}
+
 fn poll_saf_operations(ui: &MainWindow, state: &Rc<RefCell<AppState>>, toast_timer: &Rc<Timer>) {
     let (export_pending, import_pending) = {
         let s = state.borrow();
@@ -2633,76 +3002,56 @@ fn poll_saf_operations(ui: &MainWindow, state: &Rc<RefCell<AppState>>, toast_tim
             match status {
                 1 => {
                     let raw_opt = android_bridge::poll_saf_import_result();
-                    let ed_cat = ui.get_editor_category_id();
-                    let (ui_snap, draft_name, toast) = {
+                    let (confirm_message, toast) = {
                         let mut s = state.borrow_mut();
                         s.saf_import_pending = false;
-                        let is_de = s.is_de();
                         match raw_opt {
-                            None => (
-                                None,
-                                None,
-                                s.make_toast(
-                                    if is_de {
-                                        "Importierte Datei konnte nicht gelesen werden"
-                                    } else {
-                                        "Could not read imported file"
-                                    },
-                                    true,
-                                    "",
-                                ),
-                            ),
-                            Some(raw_json) => {
-                                let res = match s.db.as_ref() {
-                                    None => Err(s.make_toast(db_unavailable_msg(is_de), true, "")),
-                                    Some(db) => db
-                                        .import_vault_json(&raw_json)
-                                        .map_err(|e| s.make_err_toast(&e)),
-                                };
-                                match res {
-                                    Ok(summary) => {
-                                        if let Err(msg) = s.reload_all() {
-                                            (None, None, s.make_toast(msg, true, ""))
+                            None => {
+                                let is_de = s.is_de();
+                                (
+                                    None,
+                                    Some(s.make_toast(
+                                        if is_de {
+                                            "Importierte Datei konnte nicht gelesen werden"
                                         } else {
-                                            s.reschedule_all_pending_reminders();
-                                            let is_de_now = s.is_de();
-                                            let draft = localize_vault_name(
-                                                &s.settings.vault_name,
-                                                is_de_now,
-                                            );
-                                            let snap = s.build_ui_snapshot(ed_cat);
-                                            let msg = if is_de_now {
-                                                format!(
-                                                    "Importiert: {} Kategorien, {} Notizen, {} Aufgaben, {} Termine",
-                                                    summary.categories,
-                                                    summary.notes,
-                                                    summary.tasks,
-                                                    summary.events
-                                                )
-                                            } else {
-                                                format!(
-                                                    "Imported: {} categories, {} notes, {} tasks, {} events",
-                                                    summary.categories,
-                                                    summary.notes,
-                                                    summary.tasks,
-                                                    summary.events
-                                                )
-                                            };
-                                            (Some(snap), Some(draft), s.make_toast(msg, false, ""))
-                                        }
-                                    }
-                                    Err(err_toast) => (None, None, err_toast),
-                                }
+                                            "Could not read imported file"
+                                        },
+                                        true,
+                                        "",
+                                    )),
+                                )
                             }
+                            Some(raw_json) => match s.stage_vault_import(raw_json) {
+                                Ok(summary) => {
+                                    let msg = if s.is_de() {
+                                        format!(
+                                            "Das Backup enthält {} Kategorien, {} Notizen, {} Aufgaben und {} Termine. Der Import ersetzt alle aktuellen Vault-Daten. Fortfahren?",
+                                            summary.categories,
+                                            summary.notes,
+                                            summary.tasks,
+                                            summary.events
+                                        )
+                                    } else {
+                                        format!(
+                                            "This backup contains {} categories, {} notes, {} tasks and {} events. Importing will replace all current vault data. Continue?",
+                                            summary.categories,
+                                            summary.notes,
+                                            summary.tasks,
+                                            summary.events
+                                        )
+                                    };
+                                    (Some(msg), None)
+                                }
+                                Err(err) => (None, Some(s.make_err_toast(&err))),
+                            },
                         }
                     };
-                    if let Some(snap) = ui_snap {
-                        apply_ui_snapshot(ui, snap);
+                    if let Some(message) = confirm_message {
+                        ui.set_import_confirm_message(SharedString::from(message));
+                        ui.set_import_confirm_open(true);
+                    } else if let Some(toast) = toast {
+                        apply_toast(ui, toast_timer, state, toast);
                     }
-                    if let Some(draft) = draft_name {
-                        ui.set_vault_name_draft(SharedString::from(draft));
-                    }
-                    apply_toast(ui, toast_timer, state, toast);
                 }
                 -1 => {
                     let toast = {
@@ -2812,6 +3161,10 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
                 return;
             };
             sync_insets_and_permissions(&ui, &state_ref);
+            finish_vault_import_if_ready(&ui, &state_ref, &toast_ref);
+            if state_ref.borrow().import_in_progress {
+                return;
+            }
 
             // Persist UI preferences modified purely on the Slint side (active-tab, compact-notes)
             let cur_tab = ui.get_active_tab();
@@ -5600,6 +5953,14 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
                     Err(err_msg) => (false, Some(err_msg), None, None),
                     Ok(()) => {
                         s.vault_locked = false;
+                        if let Some(ref db) = s.db {
+                            let failures = drain_pending_reminder_cancellations(db, 500, 40);
+                            if failures > 0 {
+                                log::warn!(
+                                    "Some stale reminder cancellations will be retried on a later start"
+                                );
+                            }
+                        }
                         match s.reload_all() {
                             Err(msg) => (true, Some(msg), None, None),
                             Ok(()) => {
@@ -5691,6 +6052,7 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
             ui.set_trash_open(false);
             ui.set_trash_items(ModelRc::new(VecModel::from(Vec::<TrashItemData>::new())));
             ui.set_cal_picker_open(false);
+            ui.set_import_confirm_open(false);
             ui.set_vault_lock_error(SharedString::from(""));
             ui.set_lock_password_draft(SharedString::from(""));
             if let Some(snap) = ui_snap {
@@ -5923,6 +6285,55 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
     }
 
     {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        let autosave_timer = autosave_timer.clone();
+        let toast_timer = toast_timer.clone();
+        ui.on_confirm_import_backup(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let toast = {
+                let mut s = state.borrow_mut();
+                match s.start_pending_import_worker() {
+                    Ok(()) => None,
+                    Err(err) => Some(s.make_err_toast(&err)),
+                }
+            };
+            if state.borrow().import_in_progress {
+                autosave_timer.stop();
+                close_editors_for_vault_replacement(&ui);
+                ui.set_import_in_progress(true);
+            }
+            if let Some(toast) = toast {
+                apply_toast(&ui, &toast_timer, &state, toast);
+            }
+        });
+    }
+
+    {
+        let state = state.clone();
+        let ui_weak = ui.as_weak();
+        let toast_timer = toast_timer.clone();
+        ui.on_cancel_import_backup(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let toast = {
+                let mut s = state.borrow_mut();
+                s.cancel_pending_import();
+                let is_de = s.is_de();
+                s.make_toast(
+                    if is_de {
+                        "Backup-Import abgebrochen"
+                    } else {
+                        "Backup import cancelled"
+                    },
+                    false,
+                    "",
+                )
+            };
+            apply_toast(&ui, &toast_timer, &state, toast);
+        });
+    }
+
+    {
         ui.on_open_notification_settings(move || {
             if !android_bridge::has_notification_permission() {
                 let _ = android_bridge::request_notification_permission();
@@ -6018,6 +6429,404 @@ mod tests {
         assert_eq!(res.1, Some("Untitled Note".to_string()));
         assert_eq!(s.notes.len(), initial_count + 1);
         assert_eq!(s.editing_note_id, Some(res.0));
+    }
+
+    #[test]
+    fn test_backup_import_stages_without_replacing_vault() {
+        let source = VaultDb::open_in_memory().unwrap();
+        source
+            .create_note("Staged Import Note", "Imported body", 1)
+            .unwrap();
+        let json = source.export_vault_json().unwrap();
+
+        let target = VaultDb::open_in_memory().unwrap();
+        let existing_id = target
+            .create_note("Existing Protected Note", "Keep until confirmation", 1)
+            .unwrap();
+        let mut state = AppState::new(Some(target));
+        state.reload_all().unwrap();
+        let before_notes = state.notes.clone();
+
+        let summary = state.stage_vault_import(json).unwrap();
+
+        assert_eq!(summary.notes, source.list_notes().unwrap().len());
+        assert!(state.pending_import_json.is_some());
+        assert_eq!(state.notes, before_notes);
+        assert!(state
+            .db
+            .as_ref()
+            .unwrap()
+            .list_notes()
+            .unwrap()
+            .iter()
+            .any(|note| note.id == existing_id));
+    }
+
+    #[test]
+    fn test_backup_import_invalid_retry_clears_previous_pending_json() {
+        let source = VaultDb::open_in_memory().unwrap();
+        let json = source.export_vault_json().unwrap();
+        let mut state = AppState::new(Some(VaultDb::open_in_memory().unwrap()));
+        state.reload_all().unwrap();
+        state.stage_vault_import(json).unwrap();
+        assert!(state.pending_import_json.is_some());
+
+        assert!(state.stage_vault_import("{}".to_string()).is_err());
+
+        assert!(state.pending_import_json.is_none());
+    }
+
+    #[test]
+    fn test_backup_import_worker_missing_db_preserves_pending_json() {
+        let source = VaultDb::open_in_memory().unwrap();
+        let mut state = AppState::new(Some(VaultDb::open_in_memory().unwrap()));
+        state.reload_all().unwrap();
+        state
+            .stage_vault_import(source.export_vault_json().unwrap())
+            .unwrap();
+        state.db = None;
+
+        assert!(state.start_pending_import_worker().is_err());
+        assert!(state.pending_import_json.is_some());
+        assert!(!state.import_in_progress);
+    }
+
+    #[test]
+    fn test_backup_import_worker_replaces_vault_and_restores_db() {
+        let source = VaultDb::open_in_memory().unwrap();
+        source
+            .create_note("Worker Import Note", "Imported off the UI thread", 1)
+            .unwrap();
+        let target = VaultDb::open_in_memory().unwrap();
+        target
+            .create_note("Old Worker Note", "Old body", 1)
+            .unwrap();
+        let mut state = AppState::new(Some(target));
+        state.reload_all().unwrap();
+        state
+            .stage_vault_import(source.export_vault_json().unwrap())
+            .unwrap();
+
+        state.start_pending_import_worker().unwrap();
+        assert!(state.import_in_progress);
+        assert!(state.db.is_none());
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+
+        let result = loop {
+            if let Some(result) = state.poll_import_worker() {
+                break Some(result);
+            }
+            if std::time::Instant::now() >= deadline {
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let result = result.expect("import worker did not finish in time");
+        assert!(result.is_ok());
+        assert!(!state.import_in_progress);
+        assert!(state.db.is_some());
+        state.reload_all().unwrap();
+        assert!(state
+            .notes
+            .iter()
+            .any(|note| note.title == "Worker Import Note"));
+        assert!(!state
+            .notes
+            .iter()
+            .any(|note| note.title == "Old Worker Note"));
+    }
+
+    #[test]
+    fn test_backup_import_confirm_replaces_vault_and_clears_pending_json() {
+        let source = VaultDb::open_in_memory().unwrap();
+        source
+            .create_note("Confirmed Import Note", "Imported body", 1)
+            .unwrap();
+        let json = source.export_vault_json().unwrap();
+
+        let target = VaultDb::open_in_memory().unwrap();
+        target
+            .create_note("Old Note", "Removed only after confirmation", 1)
+            .unwrap();
+        let mut state = AppState::new(Some(target));
+        state.reload_all().unwrap();
+        state.editing_note_id = Some(42);
+        state.editor_dirty = true;
+        state.note_nav_stack.push(42);
+        state.task_edit_id = Some(84);
+        state.stage_vault_import(json).unwrap();
+        let old_seq = state.editor_edit_seq;
+
+        let summary = state.confirm_pending_import().unwrap();
+
+        assert_eq!(summary.notes, source.list_notes().unwrap().len());
+        assert!(state.pending_import_json.is_none());
+        assert_eq!(state.editor_edit_seq, old_seq.wrapping_add(1));
+        assert!(state.editing_note_id.is_none());
+        assert!(!state.editor_dirty);
+        assert!(state.note_nav_stack.is_empty());
+        assert!(state.task_edit_id.is_none());
+        let notes = state.db.as_ref().unwrap().list_notes().unwrap();
+        assert!(!notes.iter().any(|note| note.title == "Old Note"));
+        assert!(notes
+            .iter()
+            .any(|note| note.title == "Confirmed Import Note"));
+    }
+
+    #[test]
+    fn test_backup_import_confirm_clears_stale_state_and_filters_before_reload() {
+        let source = VaultDb::open_in_memory().unwrap();
+        source
+            .create_note("Imported Note", "Imported body", 1)
+            .unwrap();
+        source
+            .add_task_scheduled(
+                "Imported Task",
+                Priority::High,
+                "",
+                1,
+                "2099-01-01",
+                "09:00",
+                10,
+            )
+            .unwrap();
+        source
+            .add_event("Imported Event", "2099-01-02", "09:00", 1, 10)
+            .unwrap();
+        let json = source.export_vault_json().unwrap();
+
+        let target = VaultDb::open_in_memory().unwrap();
+        target.create_note("Old Note", "Old body", 1).unwrap();
+        target
+            .add_task("Old Task", Priority::Low, "Today", 1)
+            .unwrap();
+        target
+            .add_event("Old Event", "2026-12-03", "14:00", 1, -1)
+            .unwrap();
+        target.set_setting(KV_TASK_FILTER, "2").unwrap();
+        target.set_setting(KV_TASK_CATEGORY_ID, "2").unwrap();
+        let mut state = AppState::new(Some(target));
+        state.reload_all().unwrap();
+        state.note_search = "old".to_string();
+        state.selected_note_category = 2;
+        state.task_filter = TaskFilter::Done;
+        state.selected_task_category = 2;
+        state.task_search = "old".to_string();
+        state.stage_vault_import(json).unwrap();
+
+        state.confirm_pending_import().unwrap();
+
+        assert!(state.notes.is_empty());
+        assert!(state.tasks.is_empty());
+        assert!(state.events.is_empty());
+        assert!(state.categories.is_empty());
+        assert_eq!(state.deleted_notes_count, 0);
+        assert_eq!(state.deleted_tasks_count, 0);
+        assert_eq!(state.deleted_events_count, 0);
+        assert!(state.note_search.is_empty());
+        assert_eq!(state.selected_note_category, 0);
+        assert_eq!(state.task_filter, TaskFilter::Open);
+        assert_eq!(state.selected_task_category, 0);
+        assert!(state.task_search.is_empty());
+        let db = state.db.as_ref().unwrap();
+        assert_eq!(
+            db.get_setting(KV_TASK_FILTER).unwrap().as_deref(),
+            Some("0")
+        );
+        assert_eq!(
+            db.get_setting(KV_TASK_CATEGORY_ID).unwrap().as_deref(),
+            Some("0")
+        );
+        assert!(db
+            .list_notes()
+            .unwrap()
+            .iter()
+            .any(|note| note.title == "Imported Note"));
+    }
+
+    #[test]
+    fn test_reload_after_vault_import_failure_discards_all_in_memory_data() {
+        let source = VaultDb::open_in_memory().unwrap();
+        source
+            .create_note("Imported Note", "Imported body", 1)
+            .unwrap();
+        let target = VaultDb::open_in_memory().unwrap();
+        target.create_note("Old Note", "Old body", 1).unwrap();
+        let mut state = AppState::new(Some(target));
+        state.reload_all().unwrap();
+        state
+            .stage_vault_import(source.export_vault_json().unwrap())
+            .unwrap();
+        state.confirm_pending_import().unwrap();
+
+        // Simuliere alten oder teilweise geladenen State nach bereits committetem Import.
+        state.notes.push(Note::default());
+        state.categories.push(Category {
+            id: 99,
+            name: "Stale".to_string(),
+            color_hex: "#9B7EDE".to_string(),
+        });
+        state.tasks.push(TaskItem::default());
+        state.events.push(EventItem::default());
+        state.db = None;
+
+        assert!(state.reload_after_vault_import().is_err());
+
+        assert!(state.notes.is_empty());
+        assert!(state.categories.is_empty());
+        assert!(state.tasks.is_empty());
+        assert!(state.events.is_empty());
+        assert!(state.note_search.is_empty());
+        let snap = state.build_ui_snapshot(1);
+        assert_eq!(snap.total_notes_count, 0);
+        assert_eq!(snap.open_tasks_count, 0);
+        assert!(snap.categories.is_empty());
+    }
+
+    #[test]
+    fn test_reminder_cancel_drain_continues_after_failure() {
+        let source = VaultDb::open_in_memory().unwrap();
+        let json = source.export_vault_json().unwrap();
+        let db = VaultDb::open_in_memory().unwrap();
+        db.add_task("Queued One", Priority::Low, "Today", 1)
+            .unwrap();
+        db.add_task("Queued Two", Priority::Low, "Today", 1)
+            .unwrap();
+        db.add_task("Queued Three", Priority::Low, "Today", 1)
+            .unwrap();
+        let mut queued_ids = db
+            .list_tasks()
+            .unwrap()
+            .into_iter()
+            .map(|task| task.id)
+            .collect::<Vec<_>>();
+        queued_ids.sort_unstable();
+        db.import_vault_json(&json).unwrap();
+
+        android_bridge::clear_test_cancelled_reminders();
+        android_bridge::clear_test_cancel_failures();
+        android_bridge::set_test_cancel_failure(false, queued_ids[0]);
+
+        let failures = drain_pending_reminder_cancellations(&db, 1, queued_ids.len() + 1);
+        assert_eq!(failures, 1);
+        assert_eq!(
+            android_bridge::take_test_cancelled_reminders(),
+            queued_ids
+                .iter()
+                .copied()
+                .map(|id| (false, id))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(db.pending_reminder_cancellation_count().unwrap(), 1);
+        assert_eq!(
+            db.take_pending_reminder_cancellations(10).unwrap(),
+            vec![(false, queued_ids[0])]
+        );
+        android_bridge::clear_test_cancel_failures();
+    }
+
+    #[test]
+    fn test_reschedule_all_pending_reminders_uses_imported_db_events() {
+        let db = VaultDb::open_in_memory().unwrap();
+        let task_id = db
+            .add_task_scheduled(
+                "DB Task Reminder",
+                Priority::High,
+                "",
+                1,
+                "2099-01-01",
+                "09:00",
+                10,
+            )
+            .unwrap();
+        let event_id = db
+            .add_event("DB Event Reminder", "2099-01-02", "09:00", 1, 10)
+            .unwrap();
+        let mut state = AppState::new(Some(db));
+        state.reload_all().unwrap();
+        state.events.clear();
+        android_bridge::clear_test_scheduled_reminders();
+
+        state.reschedule_all_pending_reminders();
+
+        let scheduled = android_bridge::take_test_scheduled_reminders();
+        assert!(scheduled.contains(&(false, task_id)));
+        assert!(scheduled.contains(&(true, event_id)));
+    }
+
+    #[test]
+    fn test_backup_import_cancel_keeps_vault_and_clears_pending_json() {
+        let source = VaultDb::open_in_memory().unwrap();
+        source
+            .create_note("Cancelled Import Note", "Never applied", 1)
+            .unwrap();
+        let json = source.export_vault_json().unwrap();
+
+        let target = VaultDb::open_in_memory().unwrap();
+        target
+            .create_note("Surviving Note", "Keep after cancellation", 1)
+            .unwrap();
+        let mut state = AppState::new(Some(target));
+        state.reload_all().unwrap();
+        let before_notes = state.notes.clone();
+        state.stage_vault_import(json).unwrap();
+
+        state.cancel_pending_import();
+
+        assert!(state.pending_import_json.is_none());
+        assert_eq!(state.notes, before_notes);
+        assert!(state
+            .db
+            .as_ref()
+            .unwrap()
+            .list_notes()
+            .unwrap()
+            .iter()
+            .any(|note| note.title == "Surviving Note"));
+    }
+
+    #[test]
+    fn test_clear_decrypted_memory_preserves_vault_filters() {
+        let mut state = AppState::new(Some(VaultDb::open_in_memory().unwrap()));
+        state.reload_all().unwrap();
+        state.note_search = "keep note search".to_string();
+        state.selected_note_category = 2;
+        state.task_filter = TaskFilter::Done;
+        state.selected_task_category = 2;
+        state.task_search = "keep task search".to_string();
+
+        state.clear_decrypted_memory();
+
+        assert_eq!(state.note_search, "keep note search");
+        assert_eq!(state.selected_note_category, 2);
+        assert_eq!(state.task_filter, TaskFilter::Done);
+        assert_eq!(state.selected_task_category, 2);
+        assert_eq!(state.task_search, "keep task search");
+    }
+
+    #[test]
+    fn test_prepare_for_vault_replacement_invalidates_editor_autosave() {
+        let mut state = AppState::new(Some(VaultDb::open_in_memory().unwrap()));
+        state.reload_all().unwrap();
+        state.editing_note_id = Some(42);
+        state.editor_dirty = true;
+        state.note_nav_stack.push(42);
+        state.task_edit_id = Some(84);
+        state.task_edit_due_date = "2026-12-03".to_string();
+        state.task_edit_due_time = "14:00".to_string();
+        state.task_edit_due_label_raw = "Tomorrow".to_string();
+        let old_seq = state.editor_edit_seq;
+
+        state.prepare_for_vault_replacement();
+
+        assert_eq!(state.editor_edit_seq, old_seq.wrapping_add(1));
+        assert!(state.editing_note_id.is_none());
+        assert!(!state.editor_dirty);
+        assert!(state.note_nav_stack.is_empty());
+        assert!(state.task_edit_id.is_none());
+        assert!(state.task_edit_due_date.is_empty());
+        assert!(state.task_edit_due_time.is_empty());
+        assert!(state.task_edit_due_label_raw.is_empty());
     }
 
     #[test]

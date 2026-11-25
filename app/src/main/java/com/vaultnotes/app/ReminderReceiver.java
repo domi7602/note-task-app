@@ -13,6 +13,7 @@ import android.media.AudioAttributes;
 import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.PowerManager;
+import android.service.notification.StatusBarNotification;
 import android.util.Log;
 
 import org.json.JSONArray;
@@ -173,7 +174,6 @@ public class ReminderReceiver extends BroadcastReceiver {
     }
 
     private static void markAlarmActive(Context context, long taskId) {
-        if (taskId < 0) return;
         synchronized (STATE_LOCK) {
             SharedPreferences prefs = statePrefs(context);
             List<Long> active = readActiveAlarmIdsLocked(prefs);
@@ -200,10 +200,10 @@ public class ReminderReceiver extends BroadcastReceiver {
             for (Long id : active) {
                 arr.put(id);
             }
-            long currentPrimary = prefs.getLong(KEY_ACTIVE_ALARM_TASK_ID, -1L);
+            long currentPrimary = prefs.getLong(KEY_ACTIVE_ALARM_TASK_ID, Long.MIN_VALUE);
             long nextPrimary = currentPrimary;
             if (currentPrimary == taskId) {
-                nextPrimary = active.isEmpty() ? -1L : active.get(active.size() - 1);
+                nextPrimary = active.isEmpty() ? Long.MIN_VALUE : active.get(active.size() - 1);
             }
             prefs.edit()
                     .putLong(KEY_ACTIVE_ALARM_TASK_ID, nextPrimary)
@@ -213,19 +213,20 @@ public class ReminderReceiver extends BroadcastReceiver {
     }
 
     private static boolean isAlarmActive(Context context, long taskId) {
-        if (taskId < 0) return false;
         synchronized (STATE_LOCK) {
-            SharedPreferences prefs = statePrefs(context);
-            if (prefs.getLong(KEY_ACTIVE_ALARM_TASK_ID, -1L) == taskId) {
-                return true;
-            }
-            return readActiveAlarmIdsLocked(prefs).contains(taskId);
+            return readActiveAlarmIdsLocked(statePrefs(context)).contains(taskId);
         }
     }
 
     private static long getActiveAlarmTaskId(Context context) {
         synchronized (STATE_LOCK) {
-            return statePrefs(context).getLong(KEY_ACTIVE_ALARM_TASK_ID, -1L);
+            SharedPreferences prefs = statePrefs(context);
+            List<Long> active = readActiveAlarmIdsLocked(prefs);
+            if (!active.isEmpty()) {
+                return active.get(active.size() - 1);
+            }
+            long primary = prefs.getLong(KEY_ACTIVE_ALARM_TASK_ID, Long.MIN_VALUE);
+            return active.contains(primary) ? primary : Long.MIN_VALUE;
         }
     }
 
@@ -235,8 +236,8 @@ public class ReminderReceiver extends BroadcastReceiver {
         try {
             JSONArray arr = new JSONArray(raw);
             for (int i = 0; i < arr.length(); i++) {
-                long id = arr.optLong(i, -1L);
-                if (id >= 0 && !result.contains(id)) {
+                long id = arr.optLong(i, Long.MIN_VALUE);
+                if (id != Long.MIN_VALUE && !result.contains(id)) {
                     result.add(id);
                 }
             }
@@ -368,7 +369,6 @@ public class ReminderReceiver extends BroadcastReceiver {
     }
 
     private static void removeScheduledReminder(Context context, int reminderKind, long id) {
-        if (id < 0) return;
         synchronized (STATE_LOCK) {
             SharedPreferences prefs = statePrefs(context);
             JSONObject map = readScheduledMapLocked(prefs);
@@ -520,24 +520,108 @@ public class ReminderReceiver extends BroadcastReceiver {
         }
     }
 
-    public static void stopAlarm(Context context, long taskId) {
+    public static boolean stopAlarm(Context context, long taskId) {
         NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+        boolean cancelled = true;
         if (nm != null && taskId >= 0) {
             nm.cancel(scopedId(KIND_ALARM_NOTIF, taskId));
+        } else if (nm != null) {
+            cancelled = cancelOwnedNotification(nm, scopedId(KIND_ALARM_NOTIF, taskId),
+                    buildAlarmContentIntent(context, taskId,
+                            PendingIntent.FLAG_NO_CREATE | PendingIntent.FLAG_IMMUTABLE));
+        } else {
+            cancelled = false;
         }
-        if (taskId >= 0) {
-            clearAlarmActive(context, taskId);
-        }
+        clearAlarmActive(context, taskId);
         Intent stopped = new Intent(ACTION_ALARM_STOPPED);
         stopped.setPackage(context.getPackageName());
         stopped.putExtra(EXTRA_TASK_ID, taskId);
         context.sendBroadcast(stopped);
+        return cancelled;
     }
 
-    public static void stopAlarmIfMatching(Context context, long taskId) {
-        if (taskId >= 0 && isAlarmActive(context, taskId)) {
-            stopAlarm(context, taskId);
+    public static boolean stopAlarmIfMatching(Context context, long taskId) {
+        if (taskId < 0 || isAlarmActive(context, taskId)) {
+            return stopAlarm(context, taskId);
         }
+        return true;
+    }
+
+    public static boolean cancelTaskReminderNotification(Context context, long taskId) {
+        NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm == null) return false;
+        int id = scopedId(KIND_REMINDER_NOTIF, taskId);
+        if (taskId >= 0) {
+            nm.cancel(id);
+            return true;
+        }
+        return cancelOwnedNotification(nm, id,
+                buildTaskReminderContentIntent(context, taskId,
+                        PendingIntent.FLAG_NO_CREATE | PendingIntent.FLAG_IMMUTABLE));
+    }
+
+    public static boolean cancelEventReminderNotification(Context context, long eventId) {
+        NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm == null) return false;
+        int id = eventScopedId(KIND_REMINDER_NOTIF, eventId);
+        if (eventId >= 0) {
+            nm.cancel(id);
+            return true;
+        }
+        return cancelOwnedNotification(nm, id,
+                buildEventReminderContentIntent(context, eventId,
+                        PendingIntent.FLAG_NO_CREATE | PendingIntent.FLAG_IMMUTABLE));
+    }
+
+    private static boolean cancelOwnedNotification(
+            NotificationManager nm,
+            int notificationId,
+            PendingIntent expectedContentIntent
+    ) {
+        try {
+            boolean found = false;
+            for (StatusBarNotification active : nm.getActiveNotifications()) {
+                if (active.getId() != notificationId) continue;
+                found = true;
+                Notification notification = active.getNotification();
+                PendingIntent actual = notification != null ? notification.contentIntent : null;
+                if (expectedContentIntent == null || actual == null
+                        || !actual.equals(expectedContentIntent)) {
+                    return false;
+                }
+                nm.cancel(notificationId);
+                return true;
+            }
+            return !found || expectedContentIntent == null;
+        } catch (Exception e) {
+            Log.e("VaultNotes", "Failed to inspect active notification id=" + notificationId, e);
+            return false;
+        }
+    }
+
+    private static PendingIntent buildTaskReminderContentIntent(Context context, long taskId, int flags) {
+        Intent launchIntent = new Intent(context, MainActivity.class);
+        launchIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        launchIntent.setData(Uri.parse("vaultnotes://task/" + taskId));
+        launchIntent.putExtra(EXTRA_TASK_ID, taskId);
+        return PendingIntent.getActivity(context, scopedId(KIND_REMINDER_NOTIF, taskId), launchIntent, flags);
+    }
+
+    private static PendingIntent buildEventReminderContentIntent(Context context, long eventId, int flags) {
+        Intent launchIntent = new Intent(context, MainActivity.class);
+        launchIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        launchIntent.setData(Uri.parse("vaultnotes://event/" + eventId));
+        launchIntent.putExtra(EXTRA_REMINDER_KIND, REMINDER_KIND_EVENT);
+        launchIntent.putExtra(EXTRA_EVENT_ID, eventId);
+        return PendingIntent.getActivity(context, eventScopedId(KIND_REMINDER_NOTIF, eventId), launchIntent, flags);
+    }
+
+    private static PendingIntent buildAlarmContentIntent(Context context, long taskId, int flags) {
+        Intent activityIntent = new Intent(context, AlarmActivity.class);
+        activityIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        activityIntent.setData(Uri.parse("vaultnotes://alarm/" + taskId));
+        activityIntent.putExtra(EXTRA_TASK_ID, taskId);
+        return PendingIntent.getActivity(context, scopedId(KIND_ALARM_NOTIF, taskId), activityIntent, flags);
     }
 
     private static Notification buildPublicVersionNotification(Context context, String channelId, boolean isDe, boolean isAlarm) {
@@ -579,9 +663,9 @@ public class ReminderReceiver extends BroadcastReceiver {
         String action = intent != null ? intent.getAction() : null;
 
         if (ACTION_ALARM_STOP.equals(action)) {
-            long reqTaskId = intent.getLongExtra(EXTRA_TASK_ID, -1L);
-            if (reqTaskId >= 0) {
-                if (isAlarmActive(context, reqTaskId)) {
+            if (intent != null && intent.hasExtra(EXTRA_TASK_ID)) {
+                long reqTaskId = intent.getLongExtra(EXTRA_TASK_ID, Long.MIN_VALUE);
+                if (reqTaskId < 0 || isAlarmActive(context, reqTaskId)) {
                     stopAlarm(context, reqTaskId);
                     Log.i("VaultNotes", "Stopped persistent alarm for task=" + reqTaskId);
                 } else {
@@ -589,7 +673,7 @@ public class ReminderReceiver extends BroadcastReceiver {
                 }
             } else {
                 long activeId = getActiveAlarmTaskId(context);
-                if (activeId >= 0) {
+                if (activeId != Long.MIN_VALUE) {
                     stopAlarm(context, activeId);
                     Log.i("VaultNotes", "Stopped active persistent alarm task=" + activeId);
                 }
@@ -673,14 +757,8 @@ public class ReminderReceiver extends BroadcastReceiver {
 
         int reminderId = scopedId(KIND_REMINDER_NOTIF, taskId);
 
-        Intent launchIntent = new Intent(context, MainActivity.class);
-        launchIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        launchIntent.setData(Uri.parse("vaultnotes://task/" + taskId));
-        launchIntent.putExtra(EXTRA_TASK_ID, taskId);
-        PendingIntent contentIntent = PendingIntent.getActivity(
-                context,
-                reminderId,
-                launchIntent,
+        PendingIntent contentIntent = buildTaskReminderContentIntent(
+                context, taskId,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
 
@@ -729,15 +807,8 @@ public class ReminderReceiver extends BroadcastReceiver {
         }
 
         int reminderId = eventScopedId(KIND_REMINDER_NOTIF, eventId);
-        Intent launchIntent = new Intent(context, MainActivity.class);
-        launchIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        launchIntent.setData(Uri.parse("vaultnotes://event/" + eventId));
-        launchIntent.putExtra(EXTRA_REMINDER_KIND, REMINDER_KIND_EVENT);
-        launchIntent.putExtra(EXTRA_EVENT_ID, eventId);
-        PendingIntent contentIntent = PendingIntent.getActivity(
-                context,
-                reminderId,
-                launchIntent,
+        PendingIntent contentIntent = buildEventReminderContentIntent(
+                context, eventId,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
 

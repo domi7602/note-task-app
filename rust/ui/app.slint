@@ -1408,6 +1408,9 @@ export component MainWindow inherits Window {
     property <int> pending-delete-cat-id: -1;
     property <string> pending-delete-cat-name: "";
     property <bool> confirm-empty-trash-open: false;
+    in-out property <bool> import-confirm-open: false;
+    in property <string> import-confirm-message: "";
+    in property <bool> import-in-progress: false;
     property <bool> security-modal-open: false;
     property <int> security-modal-mode: 0; // 0 = enable, 1 = change, 2 = disable
     property <string> sec-old-password: "";
@@ -1506,6 +1509,8 @@ export component MainWindow inherits Window {
     callback disable-vault-lock(string);
     callback export-vault-backup();
     callback import-vault-backup();
+    callback confirm-import-backup();
+    callback cancel-import-backup();
     callback open-notification-settings();
     callback open-exact-alarm-settings();
     callback open-fullscreen-settings();
@@ -1553,6 +1558,14 @@ export component MainWindow inherits Window {
         key-pressed(event) => {
             if (event.text == Key.Escape) {
                 if (root.vault-locked) {
+                    return accept;
+                }
+                if (root.import-in-progress) {
+                    return accept;
+                }
+                if (root.import-confirm-open) {
+                    root.import-confirm-open = false;
+                    root.cancel-import-backup();
                     return accept;
                 }
                 if (root.cal-picker-open) {
@@ -4989,6 +5002,26 @@ export component MainWindow inherits Window {
             cancelled => { root.delete-event-confirm-open = false; }
         }
 
+        ConfirmModal {
+            open: import-confirm-open;
+            title: is-de ? "Backup importieren?" : "Import backup?";
+            message: import-confirm-message;
+            confirm-label: is-de ? "Ersetzen" : "Replace";
+            cancel-label: is-de ? "Abbrechen" : "Cancel";
+            danger: true;
+            inset-top: root.inset-top;
+            inset-bottom: root.inset-bottom;
+            inset-ime: root.inset-ime;
+            confirmed => {
+                import-confirm-open = false;
+                root.confirm-import-backup();
+            }
+            cancelled => {
+                import-confirm-open = false;
+                root.cancel-import-backup();
+            }
+        }
+
         // ============================================================
         // CALENDAR & REMINDER PICKER MODAL OVERLAY
         // ============================================================
@@ -5628,6 +5661,37 @@ export component MainWindow inherits Window {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    // ============================================================
+    // BACKUP IMPORT BUSY OVERLAY (BLOCKS ALL INPUT WHILE WORKER RUNS)
+    // ============================================================
+    if import-in-progress: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Theme.bg;
+
+        TouchArea { /* block all interaction behind the import worker */ }
+
+        VerticalLayout {
+            alignment: center;
+            spacing: 14px;
+
+            Text {
+                text: is-de ? "Backup wird importiert…" : "Importing backup…";
+                color: Theme.text-primary;
+                font-size: Theme.fs-title;
+                font-weight: 800;
+                horizontal-alignment: center;
+            }
+
+            Text {
+                text: is-de ? "Bitte einen Moment warten." : "Please wait a moment.";
+                color: Theme.text-secondary;
+                font-size: Theme.fs-body;
+                horizontal-alignment: center;
             }
         }
     }

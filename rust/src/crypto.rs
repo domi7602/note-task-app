@@ -157,9 +157,26 @@ impl VaultCrypto {
         }
     }
 
-    /// Returns `true` if `value` uses the `enc:v1:` envelope format.
+    /// Returns `true` if `value` has a structurally valid `enc:v1:` envelope.
     pub fn is_encrypted(value: &str) -> bool {
-        value.starts_with(ENC_PREFIX)
+        let Some(rest) = value.strip_prefix(ENC_PREFIX) else {
+            return false;
+        };
+        let Some((nonce_b64, ciphertext_b64)) = rest.split_once(':') else {
+            return false;
+        };
+        if ciphertext_b64.contains(':') {
+            return false;
+        }
+        let nonce_ok = B64
+            .decode(nonce_b64)
+            .map(|bytes| bytes.len() == NONCE_LEN)
+            .unwrap_or(false);
+        let ciphertext_ok = B64
+            .decode(ciphertext_b64)
+            .map(|bytes| bytes.len() >= 16)
+            .unwrap_or(false);
+        nonce_ok && ciphertext_ok
     }
 
     /// Returns `true` if the key has been cleared from memory via `lock()`.
@@ -181,8 +198,8 @@ impl VaultCrypto {
         getrandom::getrandom(&mut nonce_bytes)
             .map_err(|e| CryptoError::RandomFailed(e.to_string()))?;
 
-        let cipher = ChaCha20Poly1305::new_from_slice(&**key)
-            .map_err(|_| CryptoError::EncryptionFailed)?;
+        let cipher =
+            ChaCha20Poly1305::new_from_slice(&**key).map_err(|_| CryptoError::EncryptionFailed)?;
         let nonce = Nonce::from_slice(&nonce_bytes);
         let ciphertext = cipher
             .encrypt(nonce, plain.as_bytes())
@@ -222,16 +239,16 @@ impl VaultCrypto {
             .decode(ct_b64)
             .map_err(|_| CryptoError::InvalidCiphertext)?;
 
-        let cipher = ChaCha20Poly1305::new_from_slice(&**key)
-            .map_err(|_| CryptoError::DecryptionFailed)?;
+        let cipher =
+            ChaCha20Poly1305::new_from_slice(&**key).map_err(|_| CryptoError::DecryptionFailed)?;
         let nonce = Nonce::from_slice(&nonce_bytes);
         let plaintext_bytes = Zeroizing::new(
             cipher
                 .decrypt(nonce, ciphertext.as_ref())
                 .map_err(|_| CryptoError::DecryptionFailed)?,
         );
-        let plaintext =
-            String::from_utf8(plaintext_bytes.to_vec()).map_err(|_| CryptoError::DecryptionFailed)?;
+        let plaintext = String::from_utf8(plaintext_bytes.to_vec())
+            .map_err(|_| CryptoError::DecryptionFailed)?;
         Ok(plaintext)
     }
 }
@@ -255,7 +272,10 @@ mod tests {
         let ct2 = crypto.encrypt_str(msg).unwrap();
         assert!(VaultCrypto::is_encrypted(&ct1));
         assert!(VaultCrypto::is_encrypted(&ct2));
-        assert_ne!(ct1, ct2, "Fresh random nonces must yield distinct ciphertexts");
+        assert_ne!(
+            ct1, ct2,
+            "Fresh random nonces must yield distinct ciphertexts"
+        );
 
         assert_eq!(crypto.decrypt_str(&ct1).unwrap(), msg);
         assert_eq!(crypto.decrypt_str(&ct2).unwrap(), msg);
@@ -281,7 +301,11 @@ mod tests {
     #[test]
     fn test_verifier_and_real_argon2id_kdf() {
         let salt_b64 = VaultCrypto::generate_salt_b64().unwrap();
-        let crypto = VaultCrypto::derive_key("correct horse battery staple", &B64.decode(&salt_b64).unwrap()).unwrap();
+        let crypto = VaultCrypto::derive_key(
+            "correct horse battery staple",
+            &B64.decode(&salt_b64).unwrap(),
+        )
+        .unwrap();
         let verifier = crypto.create_verifier().unwrap();
 
         assert!(crypto.verify_verifier(&verifier));
@@ -300,7 +324,8 @@ mod tests {
     #[test]
     fn test_tampered_ciphertext_and_lock() {
         let salt = VaultCrypto::generate_salt().unwrap();
-        let mut crypto = VaultCrypto::derive_key_with_params("secret", &salt, fast_params()).unwrap();
+        let mut crypto =
+            VaultCrypto::derive_key_with_params("secret", &salt, fast_params()).unwrap();
         let ct = crypto.encrypt_str("hello vault").unwrap();
 
         // Corrupt the ciphertext portion

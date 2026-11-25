@@ -426,6 +426,7 @@ pub struct ImportSummary {
     pub notes: usize,
     pub tasks: usize,
     pub events: usize,
+    pub reminder_cleanup_failures: usize,
 }
 
 pub fn parse_hex_color(hex: &str) -> (u8, u8, u8) {

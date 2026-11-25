@@ -55,7 +55,7 @@ public class AlarmActivity extends Activity {
         @Override
         public void onReceive(Context context, Intent intent) {
             long stoppedTaskId = intent != null ? intent.getLongExtra(ReminderReceiver.EXTRA_TASK_ID, -1L) : -1L;
-            if (stoppedTaskId < 0 || taskId < 0 || stoppedTaskId == taskId) {
+            if (stoppedTaskId == taskId) {
                 finish();
             }
         }

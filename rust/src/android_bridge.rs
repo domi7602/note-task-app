@@ -195,11 +195,13 @@ mod imp {
         .unwrap_or(false)
     }
 
-    pub fn cancel_reminder(task_id: i64) {
-        let _ = with_activity("cancelReminder", |env, activity| {
-            env.call_method(activity, "cancelReminder", "(J)V", &[JValue::Long(task_id)])?;
-            Ok(())
-        });
+    pub fn cancel_reminder(task_id: i64) -> bool {
+        with_activity("cancelReminder", |env, activity| {
+            let val =
+                env.call_method(activity, "cancelReminder", "(J)Z", &[JValue::Long(task_id)])?;
+            val.z()
+        })
+        .unwrap_or(false)
     }
 
     pub fn schedule_event_reminder(
@@ -236,16 +238,17 @@ mod imp {
         .unwrap_or(false)
     }
 
-    pub fn cancel_event_reminder(event_id: i64) {
-        let _ = with_activity("cancelEventReminder", |env, activity| {
-            env.call_method(
+    pub fn cancel_event_reminder(event_id: i64) -> bool {
+        with_activity("cancelEventReminder", |env, activity| {
+            let val = env.call_method(
                 activity,
                 "cancelEventReminder",
-                "(J)V",
+                "(J)Z",
                 &[JValue::Long(event_id)],
             )?;
-            Ok(())
-        });
+            val.z()
+        })
+        .unwrap_or(false)
     }
 
     pub fn get_system_insets_dp() -> (i32, i32, i32) {
@@ -385,6 +388,16 @@ mod imp {
 
 #[cfg(not(target_os = "android"))]
 mod imp {
+    #[cfg(test)]
+    use std::cell::RefCell;
+
+    #[cfg(test)]
+    thread_local! {
+        pub(super) static TEST_SCHEDULED_REMINDERS: RefCell<Vec<(bool, i64)>> = RefCell::new(Vec::new());
+        pub(super) static TEST_CANCELLED_REMINDERS: RefCell<Vec<(bool, i64)>> = RefCell::new(Vec::new());
+        pub(super) static TEST_CANCEL_FAILURES: RefCell<Vec<(bool, i64)>> = RefCell::new(Vec::new());
+    }
+
     pub fn get_local_date_time() -> Option<(i32, i32, i32, i32, i32)> {
         None
     }
@@ -401,10 +414,20 @@ mod imp {
         _is_de: bool,
         _is_alarm: bool,
     ) -> bool {
+        #[cfg(test)]
+        TEST_SCHEDULED_REMINDERS.with(|items| items.borrow_mut().push((false, _task_id)));
         false
     }
 
-    pub fn cancel_reminder(_task_id: i64) {}
+    pub fn cancel_reminder(_task_id: i64) -> bool {
+        #[cfg(test)]
+        {
+            TEST_CANCELLED_REMINDERS.with(|items| items.borrow_mut().push((false, _task_id)));
+            return !TEST_CANCEL_FAILURES.with(|items| items.borrow().contains(&(false, _task_id)));
+        }
+        #[cfg(not(test))]
+        true
+    }
 
     pub fn schedule_event_reminder(
         _event_id: i64,
@@ -417,10 +440,20 @@ mod imp {
         _lead_minutes: i32,
         _is_de: bool,
     ) -> bool {
+        #[cfg(test)]
+        TEST_SCHEDULED_REMINDERS.with(|items| items.borrow_mut().push((true, _event_id)));
         false
     }
 
-    pub fn cancel_event_reminder(_event_id: i64) {}
+    pub fn cancel_event_reminder(_event_id: i64) -> bool {
+        #[cfg(test)]
+        {
+            TEST_CANCELLED_REMINDERS.with(|items| items.borrow_mut().push((true, _event_id)));
+            return !TEST_CANCEL_FAILURES.with(|items| items.borrow().contains(&(true, _event_id)));
+        }
+        #[cfg(not(test))]
+        true
+    }
 
     pub fn get_system_insets_dp() -> (i32, i32, i32) {
         (0, 0, 0)
@@ -491,6 +524,24 @@ mod imp {
     }
 }
 
+#[cfg(test)]
+pub fn clear_test_scheduled_reminders() {
+    #[cfg(not(target_os = "android"))]
+    imp::TEST_SCHEDULED_REMINDERS.with(|items| items.borrow_mut().clear());
+}
+
+#[cfg(test)]
+pub fn take_test_scheduled_reminders() -> Vec<(bool, i64)> {
+    #[cfg(not(target_os = "android"))]
+    {
+        imp::TEST_SCHEDULED_REMINDERS.with(|items| std::mem::take(&mut *items.borrow_mut()))
+    }
+    #[cfg(target_os = "android")]
+    {
+        Vec::new()
+    }
+}
+
 #[cfg(target_os = "android")]
 pub fn init(app: &slint::android::AndroidApp) {
     imp::init(app);
@@ -527,8 +578,8 @@ pub fn schedule_reminder(
     )
 }
 
-pub fn cancel_reminder(task_id: i64) {
-    imp::cancel_reminder(task_id);
+pub fn cancel_reminder(task_id: i64) -> bool {
+    imp::cancel_reminder(task_id)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -556,8 +607,8 @@ pub fn schedule_event_reminder(
     )
 }
 
-pub fn cancel_event_reminder(event_id: i64) {
-    imp::cancel_event_reminder(event_id);
+pub fn cancel_event_reminder(event_id: i64) -> bool {
+    imp::cancel_event_reminder(event_id)
 }
 
 pub fn get_system_insets_dp() -> (i32, i32, i32) {
@@ -635,6 +686,36 @@ pub fn poll_saf_import_result() -> Option<String> {
 
 pub fn poll_saf_import_status() -> Option<i32> {
     imp::poll_saf_import_status()
+}
+
+#[cfg(test)]
+pub fn clear_test_cancelled_reminders() {
+    #[cfg(not(target_os = "android"))]
+    imp::TEST_CANCELLED_REMINDERS.with(|items| items.borrow_mut().clear());
+}
+
+#[cfg(test)]
+pub fn take_test_cancelled_reminders() -> Vec<(bool, i64)> {
+    #[cfg(not(target_os = "android"))]
+    {
+        imp::TEST_CANCELLED_REMINDERS.with(|items| std::mem::take(&mut *items.borrow_mut()))
+    }
+    #[cfg(target_os = "android")]
+    {
+        Vec::new()
+    }
+}
+
+#[cfg(test)]
+pub fn clear_test_cancel_failures() {
+    #[cfg(not(target_os = "android"))]
+    imp::TEST_CANCEL_FAILURES.with(|items| items.borrow_mut().clear());
+}
+
+#[cfg(test)]
+pub fn set_test_cancel_failure(is_event: bool, id: i64) {
+    #[cfg(not(target_os = "android"))]
+    imp::TEST_CANCEL_FAILURES.with(|items| items.borrow_mut().push((is_event, id)));
 }
 
 #[cfg(test)]
