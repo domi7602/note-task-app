@@ -30,7 +30,10 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Calendar;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 public class MainActivity extends NativeActivity {
     private static final int REQ_POST_NOTIFICATIONS = 1001;
@@ -656,7 +659,7 @@ public class MainActivity extends NativeActivity {
     /**
      * Schedules an Android AlarmManager reminder (or persistent high-priority alarm)
      * that fires even when the app is closed.
-     * Returns true if scheduled, false if the target time is already in the past.
+     * Returns true if scheduled, false if the trigger or target time is already in the past.
      */
     public boolean scheduleReminder(
             long taskId,
@@ -668,13 +671,27 @@ public class MainActivity extends NativeActivity {
             int minute,
             int leadMinutes,
             boolean isDe,
-            boolean isAlarm
+            boolean isAlarm,
+            int recurrence,
+            int recurDays
     ) {
         try {
+            int targetYear = year;
+            int targetMonth = month;
+            int targetDay = day;
+            if (recurrence == ReminderReceiver.RECURRENCE_DAYS && (recurDays & 0x7F) != 0) {
+                int[] aligned = ReminderReceiver.alignDateToRecurDays(targetYear, targetMonth, targetDay, recurDays);
+                if (aligned != null) {
+                    targetYear = aligned[0];
+                    targetMonth = aligned[1];
+                    targetDay = aligned[2];
+                }
+            }
+
             Calendar cal = Calendar.getInstance();
-            cal.set(Calendar.YEAR, year);
-            cal.set(Calendar.MONTH, month - 1);
-            cal.set(Calendar.DAY_OF_MONTH, day);
+            cal.set(Calendar.YEAR, targetYear);
+            cal.set(Calendar.MONTH, targetMonth - 1);
+            cal.set(Calendar.DAY_OF_MONTH, targetDay);
             cal.set(Calendar.HOUR_OF_DAY, hour);
             cal.set(Calendar.MINUTE, minute);
             cal.set(Calendar.SECOND, 0);
@@ -685,13 +702,11 @@ public class MainActivity extends NativeActivity {
             int safeLead = Math.max(0, leadMinutes);
             long triggerMillis = eventMillis - (safeLead * 60_000L);
 
-            if (eventMillis <= now) {
-                Log.w("VaultNotes", "Reminder event time is in the past; skipping schedule for task " + taskId);
+            if (eventMillis <= now || triggerMillis <= now) {
+                Log.w("VaultNotes", "Reminder trigger/event time is in the past; skipping schedule for task " + taskId);
+                cancelReminderPendingIntents(this, taskId);
                 ReminderReceiver.removeScheduledAlarm(this, taskId);
                 return false;
-            }
-            if (triggerMillis <= now) {
-                triggerMillis = now + 3_000L;
             }
 
             boolean ok = scheduleTrigger(this, triggerMillis, taskId, title, safeLead, isDe, isAlarm);
@@ -700,9 +715,9 @@ public class MainActivity extends NativeActivity {
                         this,
                         taskId,
                         title,
-                        year,
-                        month,
-                        day,
+                        targetYear,
+                        targetMonth,
+                        targetDay,
                         hour,
                         minute,
                         safeLead,
@@ -710,7 +725,9 @@ public class MainActivity extends NativeActivity {
                         isAlarm,
                         true,
                         triggerMillis,
-                        eventMillis
+                        eventMillis,
+                        recurrence,
+                        recurDays
                 );
             }
             return ok;
@@ -722,7 +739,7 @@ public class MainActivity extends NativeActivity {
 
     /**
      * Plant eine normale Terminerinnerung. Events erhalten weder AlarmClock noch
-     * Persistent-Alarm; vergangene Termine werden wie Aufgaben verworfen.
+     * Persistent-Alarm; vergangene Termine und bereits verstrichene Vorlaufzeiten werden verworfen.
      */
     public boolean scheduleEventReminder(
             long eventId,
@@ -751,13 +768,11 @@ public class MainActivity extends NativeActivity {
             int safeLead = Math.max(0, leadMinutes);
             long triggerMillis = eventMillis - (safeLead * 60_000L);
 
-            if (eventMillis <= now) {
-                Log.w("VaultNotes", "Event time is in the past; skipping schedule for event " + eventId);
+            if (eventMillis <= now || triggerMillis <= now) {
+                Log.w("VaultNotes", "Event reminder trigger/event time is in the past; skipping schedule for event " + eventId);
+                cancelEventReminderPendingIntent(this, eventId);
                 ReminderReceiver.removeScheduledEvent(this, eventId);
                 return false;
-            }
-            if (triggerMillis <= now) {
-                triggerMillis = now + 3_000L;
             }
 
             boolean ok = scheduleEventTrigger(this, triggerMillis, eventId, title, safeLead, isDe);
@@ -782,6 +797,55 @@ public class MainActivity extends NativeActivity {
             Log.e("VaultNotes", "Failed to schedule event reminder for event " + eventId, e);
             return false;
         }
+    }
+
+    /**
+     * Bereinigt verwaiste Einträge aus dem Android-Spiegel und AlarmManager, die in der DB
+     * nicht mehr als aktive Erinnerung existieren.
+     */
+    public void pruneOrphanedReminders(String activeTaskIdsCsv, String activeEventIdsCsv) {
+        try {
+            Set<Long> activeTasks = parseIdCsv(activeTaskIdsCsv);
+            Set<Long> activeEvents = parseIdCsv(activeEventIdsCsv);
+            List<long[]> stored = ReminderReceiver.getScheduledMirrorEntries(this);
+            int pruned = 0;
+            for (long[] pair : stored) {
+                int kind = (int) pair[0];
+                long id = pair[1];
+                if (kind == ReminderReceiver.REMINDER_KIND_EVENT) {
+                    if (!activeEvents.contains(id)) {
+                        cancelEventReminder(id);
+                        pruned++;
+                    }
+                } else {
+                    if (!activeTasks.contains(id)) {
+                        cancelReminder(id);
+                        pruned++;
+                    }
+                }
+            }
+            if (pruned > 0) {
+                Log.i("VaultNotes", "Pruned orphaned scheduled reminders=" + pruned);
+            }
+        } catch (Exception e) {
+            Log.e("VaultNotes", "Failed to prune orphaned reminders", e);
+        }
+    }
+
+    private static Set<Long> parseIdCsv(String csv) {
+        Set<Long> ids = new HashSet<>();
+        if (csv == null || csv.trim().isEmpty()) {
+            return ids;
+        }
+        for (String part : csv.split(",")) {
+            String trimmed = part.trim();
+            if (trimmed.isEmpty()) continue;
+            try {
+                ids.add(Long.parseLong(trimmed));
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return ids;
     }
 
     public static boolean scheduleTrigger(
@@ -875,33 +939,53 @@ public class MainActivity extends NativeActivity {
         }
     }
 
+    private static void cancelReminderPendingIntents(Context context, long taskId) {
+        AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+        if (am == null) return;
+        PendingIntent pi = buildReminderPendingIntent(
+                context,
+                taskId,
+                "",
+                0,
+                true,
+                false,
+                PendingIntent.FLAG_NO_CREATE | PendingIntent.FLAG_IMMUTABLE
+        );
+        if (pi != null) {
+            am.cancel(pi);
+            pi.cancel();
+        }
+        PendingIntent showPi = buildAlarmClockShowIntent(
+                context,
+                taskId,
+                PendingIntent.FLAG_NO_CREATE | PendingIntent.FLAG_IMMUTABLE
+        );
+        if (showPi != null) {
+            am.cancel(showPi);
+            showPi.cancel();
+        }
+    }
+
+    private static void cancelEventReminderPendingIntent(Context context, long eventId) {
+        AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+        if (am == null) return;
+        PendingIntent pi = buildEventReminderPendingIntent(
+                context,
+                eventId,
+                "",
+                0,
+                true,
+                PendingIntent.FLAG_NO_CREATE | PendingIntent.FLAG_IMMUTABLE
+        );
+        if (pi != null) {
+            am.cancel(pi);
+            pi.cancel();
+        }
+    }
+
     public boolean cancelReminder(long taskId) {
         try {
-            AlarmManager am = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
-            if (am != null) {
-                PendingIntent pi = buildReminderPendingIntent(
-                        this,
-                        taskId,
-                        "",
-                        0,
-                        true,
-                        false,
-                        PendingIntent.FLAG_NO_CREATE | PendingIntent.FLAG_IMMUTABLE
-                );
-                if (pi != null) {
-                    am.cancel(pi);
-                    pi.cancel();
-                }
-                PendingIntent showPi = buildAlarmClockShowIntent(
-                        this,
-                        taskId,
-                        PendingIntent.FLAG_NO_CREATE | PendingIntent.FLAG_IMMUTABLE
-                );
-                if (showPi != null) {
-                    am.cancel(showPi);
-                    showPi.cancel();
-                }
-            }
+            cancelReminderPendingIntents(this, taskId);
             ReminderReceiver.removeScheduledAlarm(this, taskId);
             boolean alarmStopped = ReminderReceiver.stopAlarmIfMatching(this, taskId);
             boolean reminderCancelled = ReminderReceiver.cancelTaskReminderNotification(this, taskId);
@@ -915,21 +999,7 @@ public class MainActivity extends NativeActivity {
 
     public boolean cancelEventReminder(long eventId) {
         try {
-            AlarmManager am = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
-            if (am != null) {
-                PendingIntent pi = buildEventReminderPendingIntent(
-                        this,
-                        eventId,
-                        "",
-                        0,
-                        true,
-                        PendingIntent.FLAG_NO_CREATE | PendingIntent.FLAG_IMMUTABLE
-                );
-                if (pi != null) {
-                    am.cancel(pi);
-                    pi.cancel();
-                }
-            }
+            cancelEventReminderPendingIntent(this, eventId);
             boolean reminderCancelled = ReminderReceiver.cancelEventReminderNotification(this, eventId);
             ReminderReceiver.removeScheduledEvent(this, eventId);
             Log.i("VaultNotes", "Cancelled reminder for event " + eventId);

@@ -1976,8 +1976,23 @@ impl VaultDb {
         is_alarm: bool,
     ) -> Result<i64> {
         self.ensure_unlocked()?;
-        let (due_date, due_time) = self.resolve_task_due(due_label, due_date, due_time)?;
-        Self::validate_task_schedule(&due_date, &due_time, remind_lead_min)?;
+        let (raw_due_date, due_time) = self.resolve_task_due(due_label, due_date, due_time)?;
+        let aligned_due_date = if recurrence == TaskRecurrence::Days && !raw_due_date.is_empty() {
+            calendar::align_date_to_recur_days(&raw_due_date, recur_days)
+                .unwrap_or_else(|| raw_due_date.clone())
+        } else {
+            raw_due_date.clone()
+        };
+        let effective_due_label = if aligned_due_date != raw_due_date
+            && (due_label.trim().is_empty()
+                || due_label.trim() == raw_due_date
+                || matches!(due_label.trim(), "Today" | "Heute" | "Tomorrow" | "Morgen"))
+        {
+            aligned_due_date.as_str()
+        } else {
+            due_label.trim()
+        };
+        Self::validate_task_schedule(&aligned_due_date, &due_time, remind_lead_min)?;
         let trimmed_title = title.trim();
         if trimmed_title.is_empty() {
             return Err(VaultError::InvalidInput(
@@ -1994,9 +2009,9 @@ impl VaultDb {
             params![
                 stored_title,
                 priority as i32,
-                due_label.trim(),
+                effective_due_label,
                 category_id,
-                due_date.trim(),
+                aligned_due_date.trim(),
                 due_time.trim(),
                 remind_lead_min,
                 recurrence.as_db_str(),
@@ -2024,8 +2039,23 @@ impl VaultDb {
         is_alarm: bool,
     ) -> Result<()> {
         self.ensure_unlocked()?;
-        let (due_date, due_time) = self.resolve_task_due(due_label, due_date, due_time)?;
-        Self::validate_task_schedule(&due_date, &due_time, remind_lead_min)?;
+        let (raw_due_date, due_time) = self.resolve_task_due(due_label, due_date, due_time)?;
+        let aligned_due_date = if recurrence == TaskRecurrence::Days && !raw_due_date.is_empty() {
+            calendar::align_date_to_recur_days(&raw_due_date, recur_days)
+                .unwrap_or_else(|| raw_due_date.clone())
+        } else {
+            raw_due_date.clone()
+        };
+        let effective_due_label = if aligned_due_date != raw_due_date
+            && (due_label.trim().is_empty()
+                || due_label.trim() == raw_due_date
+                || matches!(due_label.trim(), "Today" | "Heute" | "Tomorrow" | "Morgen"))
+        {
+            aligned_due_date.as_str()
+        } else {
+            due_label.trim()
+        };
+        Self::validate_task_schedule(&aligned_due_date, &due_time, remind_lead_min)?;
         let trimmed_title = title.trim();
         if trimmed_title.is_empty() {
             return Err(VaultError::InvalidInput(
@@ -2044,9 +2074,9 @@ impl VaultDb {
             params![
                 stored_title,
                 priority as i32,
-                due_label.trim(),
+                effective_due_label,
                 category_id,
-                due_date.trim(),
+                aligned_due_date.trim(),
                 due_time.trim(),
                 remind_lead_min,
                 recurrence.as_db_str(),
@@ -2148,12 +2178,12 @@ impl VaultDb {
         let mut next_id = None;
 
         if new_done && recurrence != TaskRecurrence::None {
-            let base_date = if calendar::parse_date_ymd(&due_date).is_some() {
-                due_date.as_str()
-            } else {
-                fallback_today_ymd
-            };
-            if let Some(next_date) = calendar::next_occurrence(base_date, recurrence, recur_days) {
+            if let Some(next_date) = calendar::next_occurrence_after(
+                &due_date,
+                fallback_today_ymd,
+                recurrence,
+                recur_days,
+            ) {
                 let next_due_label = next_date.clone();
                 let next_due_time = calendar::parse_time_hm(&due_time)
                     .map(|(hour, minute)| format!("{hour:02}:{minute:02}"))
@@ -2269,12 +2299,69 @@ impl VaultDb {
         Ok(())
     }
 
+    /// Rückt offene wiederkehrende Aufgaben von vergangenen Kalendertagen (`due_date < heute`)
+    /// auf ihren nächsten passenden Termin weiter, damit verpasste Serien nicht auf alten Tagen
+    /// feststecken oder falsche „HEUTE“-Einträge erzeugen.
+    pub fn advance_past_recurring_tasks(
+        &self,
+        now: (i32, i32, i32, i32, i32),
+    ) -> Result<usize> {
+        self.ensure_unlocked()?;
+        let rows: Vec<(i64, String, String, String, i32)> = {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, due_date, due_time, recurrence, recur_days
+                 FROM tasks
+                 WHERE deleted_ts = 0 AND is_done = 0
+                   AND recurrence != 'none' AND due_date != ''",
+            )?;
+            let mapped = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, i32>(4)?,
+                ))
+            })?;
+            mapped.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+
+        let mut updates = Vec::new();
+        for (id, due_date, due_time, rec_str, recur_days) in rows {
+            let recurrence = TaskRecurrence::from_db_str(&rec_str);
+            if let Some(next_date) =
+                calendar::next_future_occurrence(&due_date, &due_time, now, recurrence, recur_days)
+            {
+                if next_date != due_date {
+                    updates.push((id, next_date));
+                }
+            }
+        }
+
+        if updates.is_empty() {
+            return Ok(0);
+        }
+
+        let ts = now_unix_secs();
+        let tx = self.conn.unchecked_transaction()?;
+        for (id, next_date) in &updates {
+            tx.execute(
+                "UPDATE tasks
+                 SET due_date = ?1, due_label = ?1, updated_ts = ?2
+                 WHERE id = ?3 AND deleted_ts = 0 AND is_done = 0",
+                params![next_date, ts, id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(updates.len())
+    }
+
     /// Lists all active open tasks that have a valid scheduled date/time and active reminder (`remind_lead_min >= 0`)
     /// for startup / reboot alarm rescheduling.
     pub fn list_pending_reminders(&self) -> Result<Vec<PendingReminder>> {
         self.ensure_unlocked()?;
         let mut stmt = self.conn.prepare(
-            "SELECT id, title, priority, due_date, due_time, remind_lead_min, recurrence, is_alarm
+            "SELECT id, title, priority, due_date, due_time, remind_lead_min, recurrence, recur_days, is_alarm
              FROM tasks
              WHERE deleted_ts = 0 AND is_done = 0 AND remind_lead_min >= 0
                AND due_date != '' AND due_time != ''
@@ -2290,11 +2377,13 @@ impl VaultDb {
                 r.get::<_, i32>(5)?,
                 r.get::<_, String>(6)?,
                 r.get::<_, i32>(7)?,
+                r.get::<_, i32>(8)?,
             ))
         })?;
         let mut pending = Vec::new();
         for row in raw_rows {
-            let (task_id, raw_title, prio, due_date, due_time, lead, rec_str, alarm) = row?;
+            let (task_id, raw_title, prio, due_date, due_time, lead, rec_str, recur_days, alarm) =
+                row?;
             if calendar::parse_date_ymd(&due_date).is_some()
                 && calendar::parse_time_hm(&due_time).is_some()
             {
@@ -2309,6 +2398,7 @@ impl VaultDb {
                     is_high_priority: priority == Priority::High,
                     is_alarm: alarm != 0 || priority == Priority::High,
                     recurrence: TaskRecurrence::from_db_str(&rec_str),
+                    recur_days,
                 });
             }
         }
@@ -4998,5 +5088,157 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(path.with_extension("db-wal"));
         let _ = std::fs::remove_file(path.with_extension("db-shm"));
+    }
+
+    #[test]
+    fn test_days_recurrence_aligns_mismatched_due_date_on_add_and_update() {
+        let db = VaultDb::open_in_memory().unwrap();
+        // 2026-11-28 ist Samstag; nur Mittwoch (Maske 4) ausgewählt -> muss auf Mi 02.12. landen.
+        let id = db
+            .add_task_full(
+                "Musik",
+                Priority::Medium,
+                "2026-11-28",
+                1,
+                "2026-11-28",
+                "09:00",
+                10,
+                TaskRecurrence::Days,
+                0b000_0100,
+                false,
+            )
+            .unwrap();
+        let added = db
+            .list_tasks()
+            .unwrap()
+            .into_iter()
+            .find(|t| t.id == id)
+            .unwrap();
+        assert_eq!(added.due_date, "2026-12-02");
+        assert_eq!(added.due_label, "2026-12-02");
+
+        // Update auf nur Montag (Maske 1) bei Datum Sa 28.11. -> muss auf Mo 30.11. landen.
+        db.update_task(
+            id,
+            "Musik Mo",
+            Priority::Medium,
+            "2026-11-28",
+            1,
+            "2026-11-28",
+            "10:00",
+            10,
+            TaskRecurrence::Days,
+            0b000_0001,
+            false,
+        )
+        .unwrap();
+        let updated = db
+            .list_tasks()
+            .unwrap()
+            .into_iter()
+            .find(|t| t.id == id)
+            .unwrap();
+        assert_eq!(updated.due_date, "2026-11-30");
+        assert_eq!(updated.due_label, "2026-11-30");
+    }
+
+    #[test]
+    fn test_advance_past_recurring_tasks_and_overdue_completion() {
+        let db = VaultDb::open_in_memory().unwrap();
+        let abend = db
+            .add_task_full(
+                "Abendrunde",
+                Priority::Medium,
+                "2026-11-24",
+                1,
+                "2026-11-24",
+                "17:30",
+                10,
+                TaskRecurrence::Days,
+                0b000_0111, // Mo, Di, Mi
+                false,
+            )
+            .unwrap();
+        let mittag = db
+            .add_task_full(
+                "Mittagessen",
+                Priority::Medium,
+                "2026-11-26",
+                1,
+                "2026-11-26",
+                "11:30",
+                10,
+                TaskRecurrence::Days,
+                123, // Mo, Di, Do, Fr, Sa, So
+                false,
+            )
+            .unwrap();
+        let fruehstueck = db
+            .add_task_full(
+                "Frühstück",
+                Priority::Medium,
+                "2026-11-25",
+                1,
+                "2026-11-25",
+                "07:30",
+                10,
+                TaskRecurrence::Daily,
+                0,
+                false,
+            )
+            .unwrap();
+        let einmalig = db
+            .add_task_full(
+                "Einmalig überfällig",
+                Priority::Medium,
+                "2026-11-24",
+                1,
+                "2026-11-24",
+                "10:00",
+                -1,
+                TaskRecurrence::None,
+                0,
+                false,
+            )
+            .unwrap();
+
+        let advanced = db
+            .advance_past_recurring_tasks((2026, 11, 28, 10, 39))
+            .unwrap();
+        assert_eq!(advanced, 3);
+
+        let tasks = db.list_tasks().unwrap();
+        let find = |id| tasks.iter().find(|t| t.id == id).unwrap().due_date.clone();
+        assert_eq!(find(abend), "2026-11-30");
+        assert_eq!(find(mittag), "2026-11-28");
+        assert_eq!(find(fruehstueck), "2026-11-29");
+        assert_eq!(find(einmalig), "2026-11-24");
+
+        // Überfällige wiederkehrende Aufgabe abhaken springt strikt über heute hinaus.
+        let musik = db
+            .add_task_full(
+                "Musik",
+                Priority::Medium,
+                "2026-11-25",
+                1,
+                "2026-11-25",
+                "09:00",
+                10,
+                TaskRecurrence::Days,
+                0b000_0100, // Mi
+                false,
+            )
+            .unwrap();
+        let (done, next_id) = db
+            .complete_task_and_recur_from_date(musik, "2026-11-28")
+            .unwrap();
+        assert!(done);
+        let next = db
+            .list_tasks()
+            .unwrap()
+            .into_iter()
+            .find(|t| t.id == next_id.unwrap())
+            .unwrap();
+        assert_eq!(next.due_date, "2026-12-02");
     }
 }

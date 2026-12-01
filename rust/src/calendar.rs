@@ -233,6 +233,38 @@ pub fn is_overdue(
     }
 }
 
+/// Wandelt ein gregorianisches Datum in fortlaufende Tage seit 1970-01-01 um (Howard Hinnant).
+fn days_from_civil(year: i32, month: i32, day: i32) -> i64 {
+    let y = i64::from(year) - if month <= 2 { 1 } else { 0 };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400; // [0, 399]
+    let m = i64::from(month);
+    let d = i64::from(day);
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1; // [0, 365]
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy; // [0, 146096]
+    era * 146_097 + doe - 719_468
+}
+
+/// Prüft, ob das Datum `(year, month, day)` in der Montag-zuerst-Bitmaske `recur_days` liegt.
+pub fn matches_weekday_mask(year: i32, month: i32, day: i32, recur_days: i32) -> bool {
+    let mask = recur_days & crate::models::ALL_WEEKDAYS_MASK;
+    if mask == 0 {
+        return false;
+    }
+    let wd = weekday_mon0(year, month, day);
+    (mask & (1 << wd)) != 0
+}
+
+/// Richtet `due_date` für `TaskRecurrence::Days` am nächsten gültigen Wochentag aus.
+/// Liegt `due_date` bereits auf einem ausgewählten Wochentag, bleibt es unverändert.
+pub fn align_date_to_recur_days(due_date: &str, recur_days: i32) -> Option<String> {
+    let (y, m, d) = parse_date_ymd(due_date)?;
+    if matches_weekday_mask(y, m, d, recur_days) {
+        return Some(format!("{y:04}-{m:02}-{d:02}"));
+    }
+    next_occurrence(due_date, TaskRecurrence::Days, recur_days)
+}
+
 /// Computes the next `"YYYY-MM-DD"` occurrence for a recurring task.
 /// Monthly recurrence clamps to the target month's end (e.g., Jan 31 -> Feb 28/29).
 /// `recur_days` is a Monday-first weekday bitmask used by `TaskRecurrence::Days`.
@@ -272,6 +304,98 @@ pub fn next_occurrence(
         }
     };
     Some(format!("{ny:04}-{nm:02}-{nd:02}"))
+}
+
+/// Berechnet die nächste gültige Wiederholung strikt nach `due_date` UND strikt nach `min_date`
+/// (falls `min_date` ein gültiges `"YYYY-MM-DD"`-Datum ist). Bei `Weekly` und `Monthly` bleiben
+/// Wochentag bzw. Monatstag der ursprünglichen Serie erhalten.
+pub fn next_occurrence_after(
+    due_date: &str,
+    min_date: &str,
+    recurrence: TaskRecurrence,
+    recur_days: i32,
+) -> Option<String> {
+    if recurrence == TaskRecurrence::None {
+        return None;
+    }
+    let parsed_due = parse_date_ymd(due_date);
+    let parsed_min = parse_date_ymd(min_date);
+    match (parsed_due, parsed_min) {
+        (None, None) => None,
+        (None, Some((my, mm, md))) => {
+            next_occurrence(&format!("{my:04}-{mm:02}-{md:02}"), recurrence, recur_days)
+        }
+        (Some(_), None) => next_occurrence(due_date, recurrence, recur_days),
+        (Some(due), Some(min_d)) => {
+            let after = due.max(min_d);
+            let (ny, nm, nd) = match recurrence {
+                TaskRecurrence::None => return None,
+                TaskRecurrence::Daily => add_days(after.0, after.1, after.2, 1),
+                TaskRecurrence::Days => {
+                    return next_occurrence(
+                        &format!("{:04}-{:02}-{:02}", after.0, after.1, after.2),
+                        TaskRecurrence::Days,
+                        recur_days,
+                    );
+                }
+                TaskRecurrence::Weekly => {
+                    let due_days = days_from_civil(due.0, due.1, due.2);
+                    let after_days = days_from_civil(after.0, after.1, after.2);
+                    let weeks = ((after_days - due_days) / 7) + 1;
+                    let delta = i32::try_from(weeks.saturating_mul(7)).ok()?;
+                    add_days(due.0, due.1, due.2, delta)
+                }
+                TaskRecurrence::Monthly => {
+                    let orig_d = due.2;
+                    let mut total_months = (due.0 * 12 + (due.1 - 1) + 1)
+                        .max(after.0 * 12 + (after.1 - 1));
+                    loop {
+                        let ty = total_months.div_euclid(12);
+                        let tm = total_months.rem_euclid(12) + 1;
+                        let td = orig_d.min(days_in_month(ty, tm));
+                        if (ty, tm, td) > after {
+                            break (ty, tm, td);
+                        }
+                        total_months += 1;
+                    }
+                }
+            };
+            Some(format!("{ny:04}-{nm:02}-{nd:02}"))
+        }
+    }
+}
+
+/// Rückt eine wiederkehrende Aufgabe von einem vergangenen Kalendertag (`due_date < heute`)
+/// auf den nächsten passenden Termin weiter. Liegt `due_date` bereits heute oder in der Zukunft,
+/// gibt die Funktion `None` zurück, sodass heutige Aufgaben bis zum Tageswechsel sichtbar bleiben.
+pub fn next_future_occurrence(
+    due_date: &str,
+    due_time: &str,
+    now: (i32, i32, i32, i32, i32),
+    recurrence: TaskRecurrence,
+    recur_days: i32,
+) -> Option<String> {
+    if recurrence == TaskRecurrence::None {
+        return None;
+    }
+    let parsed_due = parse_date_ymd(due_date)?;
+    let (ty, tm, td, th, tmin) = now;
+    let today = (ty, tm, td);
+    if parsed_due >= today {
+        return None;
+    }
+    let (yy, ym, yd) = add_days(ty, tm, td, -1);
+    let yesterday_ymd = format!("{yy:04}-{ym:02}-{yd:02}");
+    let candidate = next_occurrence_after(due_date, &yesterday_ymd, recurrence, recur_days)?;
+    if parse_date_ymd(&candidate) == Some(today) {
+        if let Some((dh, dmin)) = parse_time_hm(due_time) {
+            if (dh, dmin) <= (th, tmin) {
+                let today_ymd = format!("{ty:04}-{tm:02}-{td:02}");
+                return next_occurrence_after(due_date, &today_ymd, recurrence, recur_days);
+            }
+        }
+    }
+    Some(candidate)
 }
 
 pub fn format_date_with_weekday(year: i32, month: i32, day: i32, is_de: bool) -> String {
@@ -520,6 +644,85 @@ mod tests {
         assert_eq!(
             format_date_with_weekday(2026, 11, 24, false),
             "Tue, 24.11.2026"
+        );
+    }
+
+    #[test]
+    fn test_align_date_to_recur_days() {
+        // 2026-11-28 ist Samstag (bit 5 = 32); Montag-Maske (bit 0 = 1) springt auf Mo 30.11.
+        assert_eq!(
+            align_date_to_recur_days("2026-11-28", 0b000_0001),
+            Some("2026-11-30".to_string())
+        );
+        // Mittwoch-Maske (bit 2 = 4) springt auf Mi 02.12.
+        assert_eq!(
+            align_date_to_recur_days("2026-11-28", 0b000_0100),
+            Some("2026-12-02".to_string())
+        );
+        // Passt der Wochentag bereits (Samstag in Sa/So), bleibt das Datum unverändert.
+        assert_eq!(
+            align_date_to_recur_days("2026-11-28", 0b110_0000),
+            Some("2026-11-28".to_string())
+        );
+        assert_eq!(align_date_to_recur_days("2026-11-28", 0), None);
+    }
+
+    #[test]
+    fn test_next_occurrence_after_skips_overdue_days_and_preserves_series() {
+        // Überfällige Wochentags-Aufgabe (Di 24.11., Mo/Di/Mi) am Sa 28.11. abgehakt -> Mo 30.11.
+        assert_eq!(
+            next_occurrence_after("2026-11-24", "2026-11-28", TaskRecurrence::Days, 0b000_0111),
+            Some("2026-11-30".to_string())
+        );
+        // Überfällige tägliche Aufgabe (Mi 25.11.) am Sa 28.11. abgehakt -> So 29.11.
+        assert_eq!(
+            next_occurrence_after("2026-11-25", "2026-11-28", TaskRecurrence::Daily, 0),
+            Some("2026-11-29".to_string())
+        );
+        // Überfällige wöchentliche Aufgabe (Di 17.11.) am Sa 28.11. -> Di 01.12. (Dienstag bleibt)
+        assert_eq!(
+            next_occurrence_after("2026-11-17", "2026-11-28", TaskRecurrence::Weekly, 0),
+            Some("2026-12-01".to_string())
+        );
+        // Überfällige monatliche Aufgabe (31.01.) am 05.03. -> 31.03. (Monatsende-Anker bleibt)
+        assert_eq!(
+            next_occurrence_after("2026-01-31", "2026-03-05", TaskRecurrence::Monthly, 0),
+            Some("2026-03-31".to_string())
+        );
+        // Vorzeitig abgehakte zukünftige Aufgabe (Mo 30.11. am Sa 28.11.) -> Mo 07.12.
+        assert_eq!(
+            next_occurrence_after("2026-11-30", "2026-11-28", TaskRecurrence::Days, 0b000_0001),
+            Some("2026-12-07".to_string())
+        );
+    }
+
+    #[test]
+    fn test_next_future_occurrence_for_past_recurring_tasks() {
+        let now = (2026, 11, 28, 10, 39); // Samstag 10:39
+        // Mittagessen (Mo,Di,Do,Fr,Sa,So = 123) 11:30 von Do 26.11. -> landet auf heute Sa 28.11.
+        assert_eq!(
+            next_future_occurrence("2026-11-26", "11:30", now, TaskRecurrence::Days, 123),
+            Some("2026-11-28".to_string())
+        );
+        // Frühstück (Täglich) 07:30 von Mi 25.11. -> 07:30 heute vorbei -> So 29.11.
+        assert_eq!(
+            next_future_occurrence("2026-11-25", "07:30", now, TaskRecurrence::Daily, 0),
+            Some("2026-11-29".to_string())
+        );
+        // Abendrunde (Mo,Di,Mi = 7) 17:30 von Di 24.11. -> Sa passt nicht -> Mo 30.11.
+        assert_eq!(
+            next_future_occurrence("2026-11-24", "17:30", now, TaskRecurrence::Days, 7),
+            Some("2026-11-30".to_string())
+        );
+        // Musik (Mi = 4) 09:00 von Mi 25.11. -> Mi 02.12.
+        assert_eq!(
+            next_future_occurrence("2026-11-25", "09:00", now, TaskRecurrence::Days, 4),
+            Some("2026-12-02".to_string())
+        );
+        // Heutige Aufgabe bleibt unberührt, damit sie bis zum Tageswechsel sichtbar bleibt.
+        assert_eq!(
+            next_future_occurrence("2026-11-28", "07:30", now, TaskRecurrence::Daily, 0),
+            None
         );
     }
 }

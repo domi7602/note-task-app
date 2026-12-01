@@ -629,6 +629,8 @@ struct AppState {
     import_worker_rx: Option<mpsc::Receiver<ImportWorkerResult>>,
     last_insets: Option<(i32, i32, i32)>,
     last_perms: Option<(bool, bool, bool)>,
+    last_checked_ymd: (i32, i32, i32),
+    day_check_ticks: u32,
 }
 
 impl AppState {
@@ -689,6 +691,8 @@ impl AppState {
             import_worker_rx: None,
             last_insets: None,
             last_perms: None,
+            last_checked_ymd: (y, m, d),
+            day_check_ticks: 0,
         }
     }
 
@@ -770,6 +774,13 @@ impl AppState {
         self.load_ui_prefs_from_db();
 
         if !lock_enabled {
+            let now = android_bridge::get_local_date_time();
+            self.last_checked_ymd = (now.0, now.1, now.2);
+            if let Some(ref db) = self.db {
+                if let Err(e) = db.advance_past_recurring_tasks(now) {
+                    log::warn!("Failed to advance past recurring tasks at startup: {e}");
+                }
+            }
             self.reload_all()?;
         } else {
             self.clear_decrypted_memory();
@@ -1484,6 +1495,8 @@ impl AppState {
             .collect();
 
         // Today's agenda for the notes tab: open tasks that are due today or overdue.
+        // Wiederkehrende Wochentags-Aufgaben von früheren Tagen werden nicht an unpassenden
+        // Wochentagen unter „HEUTE“ gelistet.
         let today_ymd = format!("{ty:04}-{tm:02}-{td:02}");
         let mut agenda_src = self
             .tasks
@@ -1493,6 +1506,13 @@ impl AppState {
                 let overdue = calendar::is_overdue(&t.due_date, &t.due_time, ty, tm, td, th, tmin);
                 let due_today = t.due_date == today_ymd
                     || (t.due_date.is_empty() && matches!(t.due_label.as_str(), "Today" | "Heute"));
+                if overdue
+                    && !due_today
+                    && t.recurrence == TaskRecurrence::Days
+                    && !calendar::matches_weekday_mask(ty, tm, td, t.recur_days)
+                {
+                    return None;
+                }
                 (overdue || due_today).then_some((overdue, t))
             })
             .collect::<Vec<_>>();
@@ -1900,6 +1920,8 @@ impl AppState {
             task.remind_lead_min,
             self.is_de(),
             task.is_alarm || task.priority == Priority::High,
+            task.recurrence as i32,
+            task.recur_days,
         );
         Some(ok)
     }
@@ -2010,43 +2032,57 @@ fn reschedule_db_reminders(db: &VaultDb) {
     if db.is_vault_locked().unwrap_or(true) {
         return;
     }
-    match db.list_pending_reminders() {
-        Ok(reminders) => {
-            for reminder in reminders {
-                if let (Some((year, month, day)), Some((hour, minute))) = (
-                    calendar::parse_date_ymd(&reminder.due_date),
-                    calendar::parse_time_hm(&reminder.due_time),
-                ) {
-                    let scheduled = android_bridge::schedule_reminder(
-                        reminder.task_id,
-                        &reminder.title,
-                        year,
-                        month,
-                        day,
-                        hour,
-                        minute,
-                        reminder.remind_lead_min,
-                        is_de,
-                        reminder.is_alarm,
-                    );
-                    if !scheduled {
-                        log::debug!(
-                            "Pending reminder for task {} not scheduled (past or non-Android)",
-                            reminder.task_id
-                        );
-                    }
-                }
-            }
+    let reminders = match db.list_pending_reminders() {
+        Ok(reminders) => reminders,
+        Err(err) => {
+            log::warn!("Failed to list pending reminders: {err}");
+            Vec::new()
         }
-        Err(err) => log::warn!("Failed to list pending reminders: {err}"),
-    }
+    };
     let events = match db.list_events() {
         Ok(events) => events,
         Err(err) => {
             log::warn!("Failed to list event reminders: {err}");
-            return;
+            Vec::new()
         }
     };
+
+    // Verwaiste Einträge im Android-Spiegel (z. B. gelöschte oder abgehakte IDs) bereinigen.
+    let active_task_ids: Vec<i64> = reminders.iter().map(|r| r.task_id).collect();
+    let active_event_ids: Vec<i64> = events
+        .iter()
+        .filter(|e| e.remind_lead_min >= 0)
+        .map(|e| e.id)
+        .collect();
+    android_bridge::prune_orphaned_reminders(&active_task_ids, &active_event_ids);
+
+    for reminder in reminders {
+        if let (Some((year, month, day)), Some((hour, minute))) = (
+            calendar::parse_date_ymd(&reminder.due_date),
+            calendar::parse_time_hm(&reminder.due_time),
+        ) {
+            let scheduled = android_bridge::schedule_reminder(
+                reminder.task_id,
+                &reminder.title,
+                year,
+                month,
+                day,
+                hour,
+                minute,
+                reminder.remind_lead_min,
+                is_de,
+                reminder.is_alarm,
+                reminder.recurrence as i32,
+                reminder.recur_days,
+            );
+            if !scheduled {
+                log::debug!(
+                    "Pending reminder for task {} not scheduled (past or non-Android)",
+                    reminder.task_id
+                );
+            }
+        }
+    }
     for event in events {
         if let Some(scheduled) =
             AppState::schedule_event_reminder_if_needed_with_language(&event, is_de)
@@ -3169,7 +3205,7 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
             // Persist UI preferences modified purely on the Slint side (active-tab, compact-notes)
             let cur_tab = ui.get_active_tab();
             let cur_compact = ui.get_compact_notes();
-            {
+            let rolled_snap = {
                 let mut s = state_ref.borrow_mut();
                 if cur_tab != s.active_tab {
                     s.active_tab = cur_tab;
@@ -3179,6 +3215,33 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
                     s.compact_notes = cur_compact;
                     s.persist_setting_kv(KV_COMPACT_NOTES, if cur_compact { "1" } else { "0" });
                 }
+                // Bei Tageswechsel (ca. alle 30s prüfen) vergangene wiederkehrende Aufgaben weiterrücken.
+                s.day_check_ticks = s.day_check_ticks.wrapping_add(1);
+                if !s.vault_locked && s.day_check_ticks.is_multiple_of(120) {
+                    let now = android_bridge::get_local_date_time();
+                    let today = (now.0, now.1, now.2);
+                    if today != s.last_checked_ymd {
+                        s.last_checked_ymd = today;
+                        let advanced = s
+                            .db
+                            .as_ref()
+                            .and_then(|db| db.advance_past_recurring_tasks(now).ok())
+                            .unwrap_or(0);
+                        if advanced > 0 && s.reload_all().is_ok() {
+                            s.reschedule_all_pending_reminders();
+                            Some(s.build_ui_snapshot(ui.get_editor_category_id()))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
+            if let Some(snap) = rolled_snap {
+                apply_ui_snapshot(&ui, snap);
             }
 
             process_pending_android_intents(&ui, &state_ref, &autosave_ref, &toast_ref);
@@ -4176,6 +4239,8 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
                                     qs.lead_min,
                                     is_de,
                                     prio == Priority::High,
+                                    TaskRecurrence::None as i32,
+                                    0,
                                 );
                             }
                         }
@@ -4578,7 +4643,14 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
                     };
                     (false, None, s.make_toast(msg, true, ""))
                 } else {
-                    let due_date = s.task_edit_due_date.clone();
+                    let raw_due_date = s.task_edit_due_date.clone();
+                    let due_date = if recurrence == TaskRecurrence::Days && !raw_due_date.is_empty()
+                    {
+                        calendar::align_date_to_recur_days(&raw_due_date, recur_days)
+                            .unwrap_or(raw_due_date)
+                    } else {
+                        raw_due_date
+                    };
                     let due_time = s.task_edit_due_time.clone();
                     let parsed_due =
                         calendar::parse_date_ymd(&due_date).zip(calendar::parse_time_hm(&due_time));
@@ -4639,6 +4711,8 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
                                         lead_min,
                                         is_de,
                                         is_alarm || prio == Priority::High,
+                                        recurrence as i32,
+                                        recur_days,
                                     );
                                     if !ok {
                                         reminder_failed = true;
@@ -5953,12 +6027,17 @@ pub fn init_and_run_ui(db_path: Option<PathBuf>) {
                     Err(err_msg) => (false, Some(err_msg), None, None),
                     Ok(()) => {
                         s.vault_locked = false;
+                        let now = android_bridge::get_local_date_time();
+                        s.last_checked_ymd = (now.0, now.1, now.2);
                         if let Some(ref db) = s.db {
                             let failures = drain_pending_reminder_cancellations(db, 500, 40);
                             if failures > 0 {
                                 log::warn!(
                                     "Some stale reminder cancellations will be retried on a later start"
                                 );
+                            }
+                            if let Err(e) = db.advance_past_recurring_tasks(now) {
+                                log::warn!("Failed to advance past recurring tasks on unlock: {e}");
                             }
                         }
                         match s.reload_all() {
@@ -7207,5 +7286,131 @@ mod tests {
         s.vault_locked = true;
         let locked_snap = s.build_ui_snapshot(1);
         assert!(locked_snap.agenda_events.is_empty());
+    }
+
+    #[test]
+    fn test_reschedule_db_reminders_prunes_orphaned_ids() {
+        let db = VaultDb::open_in_memory().unwrap();
+        let now = android_bridge::get_local_date_time();
+        let future = calendar::add_days(now.0, now.1, now.2, 3);
+        let future_ymd = format!("{:04}-{:02}-{:02}", future.0, future.1, future.2);
+
+        let tid = db
+            .add_task_full(
+                "Aktive Aufgabe",
+                Priority::Medium,
+                "Zukunft",
+                1,
+                &future_ymd,
+                "10:00",
+                0,
+                TaskRecurrence::None,
+                0,
+                true,
+            )
+            .unwrap();
+        let eid = db
+            .add_event("Aktiver Termin", &future_ymd, "14:00", 1, 15)
+            .unwrap();
+
+        let mut s = AppState::new(Some(db));
+        s.reload_all().unwrap();
+
+        android_bridge::clear_test_pruned_snapshots();
+        android_bridge::clear_test_scheduled_reminders();
+        s.reschedule_all_pending_reminders();
+
+        let pruned = android_bridge::take_test_pruned_snapshots();
+        assert_eq!(pruned.len(), 1);
+        assert_eq!(pruned[0].0, vec![tid]);
+        assert_eq!(pruned[0].1, vec![eid]);
+
+        let scheduled = android_bridge::take_test_scheduled_reminders();
+        assert!(scheduled.contains(&(false, tid)));
+        assert!(scheduled.contains(&(true, eid)));
+    }
+
+    #[test]
+    fn test_today_agenda_excludes_non_matching_weekday_recurring_tasks() {
+        let db = VaultDb::open_in_memory().unwrap();
+        let now = android_bridge::get_local_date_time();
+        let today = (now.0, now.1, now.2);
+        let today_dow = calendar::weekday_mon0(today.0, today.1, today.2) as u32;
+        let other_dow = (today_dow + 2) % 7;
+        let past_other = calendar::add_days(today.0, today.1, today.2, -5);
+        let past_other_ymd = format!(
+            "{:04}-{:02}-{:02}",
+            past_other.0, past_other.1, past_other.2
+        );
+        let past_today_dow = calendar::add_days(today.0, today.1, today.2, -7);
+        let past_today_ymd = format!(
+            "{:04}-{:02}-{:02}",
+            past_today_dow.0, past_today_dow.1, past_today_dow.2
+        );
+
+        // Überfällige Wochentags-Aufgabe für einen anderen Wochentag: nicht in HEUTE-Agenda
+        let non_matching_id = db
+            .add_task_full(
+                "Anderer Wochentag",
+                Priority::Medium,
+                "Alt",
+                1,
+                &past_other_ymd,
+                "10:00",
+                0,
+                TaskRecurrence::Days,
+                1 << other_dow,
+                true,
+            )
+            .unwrap();
+        // Überfällige Wochentags-Aufgabe für heutigen Wochentag: sichtbar in HEUTE-Agenda
+        let matching_id = db
+            .add_task_full(
+                "Heutiger Wochentag",
+                Priority::Medium,
+                "Alt",
+                1,
+                &past_today_ymd,
+                "10:00",
+                0,
+                TaskRecurrence::Days,
+                1 << today_dow,
+                true,
+            )
+            .unwrap();
+        // Normale (nicht-wiederkehrende) überfällige Aufgabe: sichtbar in HEUTE-Agenda
+        let plain_overdue_id = db
+            .add_task_full(
+                "Einmalig überfällig",
+                Priority::Medium,
+                "Alt",
+                1,
+                &past_other_ymd,
+                "10:00",
+                0,
+                TaskRecurrence::None,
+                0,
+                false,
+            )
+            .unwrap();
+
+        let mut s = AppState::new(Some(db));
+        s.reload_all().unwrap();
+
+        let snap = s.build_ui_snapshot(1);
+        let agenda_ids: Vec<i32> = snap.agenda_tasks.iter().map(|t| t.id).collect();
+        assert!(!agenda_ids.contains(&(non_matching_id as i32)));
+        assert!(agenda_ids.contains(&(matching_id as i32)));
+        assert!(agenda_ids.contains(&(plain_overdue_id as i32)));
+
+        // load_startup_state rückt beide alten wiederkehrenden Aufgaben in die Zukunft vor
+        s.load_startup_state().unwrap();
+        let non_matching = s.tasks.iter().find(|t| t.id == non_matching_id).unwrap();
+        let (ny, nm, nd) = calendar::parse_date_ymd(&non_matching.due_date).unwrap();
+        assert!(calendar::matches_weekday_mask(ny, nm, nd, 1 << other_dow));
+        assert!(
+            non_matching.due_date.as_str()
+                > format!("{:04}-{:02}-{:02}", today.0, today.1, today.2).as_str()
+        );
     }
 }

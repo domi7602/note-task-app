@@ -159,6 +159,7 @@ mod imp {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn schedule_reminder(
         task_id: i64,
         title: &str,
@@ -170,13 +171,15 @@ mod imp {
         lead_minutes: i32,
         is_de: bool,
         is_alarm: bool,
+        recurrence: i32,
+        recur_days: i32,
     ) -> bool {
         with_activity("scheduleReminder", |env, activity| {
             let jtitle = env.new_string(title)?;
             let val = env.call_method(
                 activity,
                 "scheduleReminder",
-                "(JLjava/lang/String;IIIIIIZZ)Z",
+                "(JLjava/lang/String;IIIIIIZZII)Z",
                 &[
                     JValue::Long(task_id),
                     JValue::Object(&jtitle),
@@ -188,11 +191,37 @@ mod imp {
                     JValue::Int(lead_minutes),
                     JValue::Bool(if is_de { 1 } else { 0 }),
                     JValue::Bool(if is_alarm { 1 } else { 0 }),
+                    JValue::Int(recurrence),
+                    JValue::Int(recur_days),
                 ],
             )?;
             val.z()
         })
         .unwrap_or(false)
+    }
+
+    pub fn prune_orphaned_reminders(active_task_ids: &[i64], active_event_ids: &[i64]) {
+        let task_csv = active_task_ids
+            .iter()
+            .map(i64::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let event_csv = active_event_ids
+            .iter()
+            .map(i64::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let _ = with_activity("pruneOrphanedReminders", |env, activity| {
+            let jtasks = env.new_string(&task_csv)?;
+            let jevents = env.new_string(&event_csv)?;
+            env.call_method(
+                activity,
+                "pruneOrphanedReminders",
+                "(Ljava/lang/String;Ljava/lang/String;)V",
+                &[JValue::Object(&jtasks), JValue::Object(&jevents)],
+            )?;
+            Ok(())
+        });
     }
 
     pub fn cancel_reminder(task_id: i64) -> bool {
@@ -396,12 +425,14 @@ mod imp {
         pub(super) static TEST_SCHEDULED_REMINDERS: RefCell<Vec<(bool, i64)>> = RefCell::new(Vec::new());
         pub(super) static TEST_CANCELLED_REMINDERS: RefCell<Vec<(bool, i64)>> = RefCell::new(Vec::new());
         pub(super) static TEST_CANCEL_FAILURES: RefCell<Vec<(bool, i64)>> = RefCell::new(Vec::new());
+        pub(super) static TEST_PRUNED_SNAPSHOTS: RefCell<Vec<(Vec<i64>, Vec<i64>)>> = const { RefCell::new(Vec::new()) };
     }
 
     pub fn get_local_date_time() -> Option<(i32, i32, i32, i32, i32)> {
         None
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn schedule_reminder(
         _task_id: i64,
         _title: &str,
@@ -413,10 +444,21 @@ mod imp {
         _lead_minutes: i32,
         _is_de: bool,
         _is_alarm: bool,
+        _recurrence: i32,
+        _recur_days: i32,
     ) -> bool {
         #[cfg(test)]
         TEST_SCHEDULED_REMINDERS.with(|items| items.borrow_mut().push((false, _task_id)));
         false
+    }
+
+    pub fn prune_orphaned_reminders(_active_task_ids: &[i64], _active_event_ids: &[i64]) {
+        #[cfg(test)]
+        TEST_PRUNED_SNAPSHOTS.with(|items| {
+            items
+                .borrow_mut()
+                .push((_active_task_ids.to_vec(), _active_event_ids.to_vec()))
+        });
     }
 
     pub fn cancel_reminder(_task_id: i64) -> bool {
@@ -563,6 +605,8 @@ pub fn schedule_reminder(
     lead_minutes: i32,
     is_de: bool,
     is_alarm: bool,
+    recurrence: i32,
+    recur_days: i32,
 ) -> bool {
     imp::schedule_reminder(
         task_id,
@@ -575,7 +619,13 @@ pub fn schedule_reminder(
         lead_minutes,
         is_de,
         is_alarm,
+        recurrence,
+        recur_days,
     )
+}
+
+pub fn prune_orphaned_reminders(active_task_ids: &[i64], active_event_ids: &[i64]) {
+    imp::prune_orphaned_reminders(active_task_ids, active_event_ids);
 }
 
 pub fn cancel_reminder(task_id: i64) -> bool {
@@ -716,6 +766,24 @@ pub fn clear_test_cancel_failures() {
 pub fn set_test_cancel_failure(is_event: bool, id: i64) {
     #[cfg(not(target_os = "android"))]
     imp::TEST_CANCEL_FAILURES.with(|items| items.borrow_mut().push((is_event, id)));
+}
+
+#[cfg(test)]
+pub fn clear_test_pruned_snapshots() {
+    #[cfg(not(target_os = "android"))]
+    imp::TEST_PRUNED_SNAPSHOTS.with(|items| items.borrow_mut().clear());
+}
+
+#[cfg(test)]
+pub fn take_test_pruned_snapshots() -> Vec<(Vec<i64>, Vec<i64>)> {
+    #[cfg(not(target_os = "android"))]
+    {
+        imp::TEST_PRUNED_SNAPSHOTS.with(|items| std::mem::take(&mut *items.borrow_mut()))
+    }
+    #[cfg(target_os = "android")]
+    {
+        Vec::new()
+    }
 }
 
 #[cfg(test)]

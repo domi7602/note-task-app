@@ -406,6 +406,8 @@ pub struct PendingReminder {
     pub is_high_priority: bool,
     pub is_alarm: bool,
     pub recurrence: TaskRecurrence,
+    #[serde(default)]
+    pub recur_days: i32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

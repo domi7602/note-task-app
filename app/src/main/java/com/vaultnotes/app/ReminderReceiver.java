@@ -32,6 +32,13 @@ public class ReminderReceiver extends BroadcastReceiver {
     public static final int REMINDER_KIND_TASK = 0;
     public static final int REMINDER_KIND_EVENT = 1;
 
+    public static final int RECURRENCE_NONE = 0;
+    public static final int RECURRENCE_DAILY = 1;
+    public static final int RECURRENCE_WEEKLY = 2;
+    public static final int RECURRENCE_MONTHLY = 3;
+    public static final int RECURRENCE_DAYS = 4;
+    private static final int ALL_WEEKDAYS_MASK = 0x7F;
+
     public static final String EXTRA_REMINDER_KIND = "reminder_kind";
     public static final String EXTRA_EVENT_ID = "event_id";
     public static final String EXTRA_TASK_ID = "task_id";
@@ -246,6 +253,168 @@ public class ReminderReceiver extends BroadcastReceiver {
         return result;
     }
 
+    private static boolean isLeapYear(int year) {
+        return (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+    }
+
+    private static int daysInMonth(int year, int month) {
+        switch (month) {
+            case 1:
+            case 3:
+            case 5:
+            case 7:
+            case 8:
+            case 10:
+            case 12:
+                return 31;
+            case 4:
+            case 6:
+            case 9:
+            case 11:
+                return 30;
+            case 2:
+                return isLeapYear(year) ? 29 : 28;
+            default:
+                return 30;
+        }
+    }
+
+    /** Wochentag mit Montag = 0 .. Sonntag = 6 (identisch zu rust/src/calendar.rs). */
+    private static int weekdayMon0(int year, int month, int day) {
+        final int[] t = {0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4};
+        int m = Math.max(1, Math.min(12, month));
+        int y = m < 3 ? year - 1 : year;
+        int sun0 = Math.floorMod(y + Math.floorDiv(y, 4) - Math.floorDiv(y, 100)
+                + Math.floorDiv(y, 400) + t[m - 1] + day, 7);
+        return Math.floorMod(sun0 + 6, 7);
+    }
+
+    private static int[] addDays(int year, int month, int day, int deltaDays) {
+        int y = year;
+        int m = month;
+        int d = day + deltaDays;
+        while (d > daysInMonth(y, m)) {
+            d -= daysInMonth(y, m);
+            m++;
+            if (m > 12) {
+                m = 1;
+                y++;
+            }
+        }
+        while (d < 1) {
+            m--;
+            if (m < 1) {
+                m = 12;
+                y--;
+            }
+            d += daysInMonth(y, m);
+        }
+        return new int[]{y, m, d};
+    }
+
+    public static int[] alignDateToRecurDays(int year, int month, int day, int recurDays) {
+        int mask = recurDays & ALL_WEEKDAYS_MASK;
+        if (mask == 0) return null;
+        if ((mask & (1 << weekdayMon0(year, month, day))) != 0) {
+            return new int[]{year, month, day};
+        }
+        return nextOccurrenceDate(year, month, day, RECURRENCE_DAYS, mask);
+    }
+
+    private static int[] nextOccurrenceDate(int year, int month, int day, int recurrence, int recurDays) {
+        switch (recurrence) {
+            case RECURRENCE_DAILY:
+                return addDays(year, month, day, 1);
+            case RECURRENCE_WEEKLY:
+                return addDays(year, month, day, 7);
+            case RECURRENCE_MONTHLY: {
+                int ty = month == 12 ? year + 1 : year;
+                int tm = month == 12 ? 1 : month + 1;
+                int td = Math.min(day, daysInMonth(ty, tm));
+                return new int[]{ty, tm, td};
+            }
+            case RECURRENCE_DAYS: {
+                int mask = recurDays & ALL_WEEKDAYS_MASK;
+                if (mask == 0) return null;
+                int[] cur = new int[]{year, month, day};
+                for (int i = 0; i < 7; i++) {
+                    cur = addDays(cur[0], cur[1], cur[2], 1);
+                    if ((mask & (1 << weekdayMon0(cur[0], cur[1], cur[2]))) != 0) {
+                        return cur;
+                    }
+                }
+                return null;
+            }
+            default:
+                return null;
+        }
+    }
+
+    private static long computeEventMillis(int year, int month, int day, int hour, int minute) {
+        Calendar cal = Calendar.getInstance();
+        cal.set(Calendar.YEAR, year);
+        cal.set(Calendar.MONTH, month - 1);
+        cal.set(Calendar.DAY_OF_MONTH, day);
+        cal.set(Calendar.HOUR_OF_DAY, hour);
+        cal.set(Calendar.MINUTE, minute);
+        cal.set(Calendar.SECOND, 0);
+        cal.set(Calendar.MILLISECOND, 0);
+        return cal.getTimeInMillis();
+    }
+
+    /**
+     * Berechnet das nächste zukünftige Vorkommen (strikt nach `now`) für eine wiederkehrende Aufgabe.
+     * Gibt `int[]{year, month, day}` zurück oder `null`, falls keine gültige Wiederholung existiert.
+     */
+    private static int[] advanceRecurringUntilFuture(
+            int year,
+            int month,
+            int day,
+            int hour,
+            int minute,
+            int leadMinutes,
+            int recurrence,
+            int recurDays,
+            long now,
+            boolean mustAdvanceAtLeastOnce
+    ) {
+        if (recurrence == RECURRENCE_NONE) return null;
+        int safeLead = Math.max(0, leadMinutes);
+        int[] cur = new int[]{year, month, day};
+        if (mustAdvanceAtLeastOnce) {
+            cur = nextOccurrenceDate(cur[0], cur[1], cur[2], recurrence, recurDays);
+            if (cur == null) return null;
+        }
+        for (int step = 0; step < 500; step++) {
+            long eventMillis = computeEventMillis(cur[0], cur[1], cur[2], hour, minute);
+            long triggerMillis = eventMillis - (safeLead * 60_000L);
+            if (eventMillis > now && triggerMillis > now) {
+                return cur;
+            }
+            cur = nextOccurrenceDate(cur[0], cur[1], cur[2], recurrence, recurDays);
+            if (cur == null) return null;
+        }
+        return null;
+    }
+
+    private static String formatLeadDuration(int leadMin, boolean isDe) {
+        if (leadMin >= 1440 && leadMin % 1440 == 0) {
+            int days = leadMin / 1440;
+            if (isDe) {
+                return days == 1 ? "1 Tag" : (days + " Tagen");
+            }
+            return days == 1 ? "1 day" : (days + " days");
+        }
+        if (leadMin >= 60 && leadMin % 60 == 0) {
+            int hours = leadMin / 60;
+            if (isDe) {
+                return hours == 1 ? "1 Std." : (hours + " Std.");
+            }
+            return hours == 1 ? "1 hr" : (hours + " hrs");
+        }
+        return isDe ? (leadMin + " Min.") : (leadMin + " min");
+    }
+
     public static void saveScheduledAlarm(
             Context context,
             long taskId,
@@ -260,7 +429,9 @@ public class ReminderReceiver extends BroadcastReceiver {
             boolean isAlarm,
             boolean hasWallClock,
             long triggerMillis,
-            long eventMillis
+            long eventMillis,
+            int recurrence,
+            int recurDays
     ) {
         saveScheduledReminder(
                 context,
@@ -277,7 +448,10 @@ public class ReminderReceiver extends BroadcastReceiver {
                 isAlarm,
                 hasWallClock,
                 triggerMillis,
-                eventMillis
+                eventMillis,
+                recurrence,
+                recurDays,
+                false
         );
     }
 
@@ -310,7 +484,10 @@ public class ReminderReceiver extends BroadcastReceiver {
                 false,
                 true,
                 triggerMillis,
-                eventMillis
+                eventMillis,
+                RECURRENCE_NONE,
+                0,
+                false
         );
     }
 
@@ -329,7 +506,10 @@ public class ReminderReceiver extends BroadcastReceiver {
             boolean isAlarm,
             boolean hasWallClock,
             long triggerMillis,
-            long eventMillis
+            long eventMillis,
+            int recurrence,
+            int recurDays,
+            boolean snoozeFollowup
     ) {
         if (id < 0) return;
         synchronized (STATE_LOCK) {
@@ -351,6 +531,11 @@ public class ReminderReceiver extends BroadcastReceiver {
                 entry.put("hasWallClock", hasWallClock);
                 entry.put("triggerMillis", triggerMillis);
                 entry.put("eventMillis", eventMillis);
+                entry.put("recurrence", reminderKind == REMINDER_KIND_TASK ? recurrence : RECURRENCE_NONE);
+                entry.put("recurDays", reminderKind == REMINDER_KIND_TASK ? recurDays : 0);
+                if (snoozeFollowup) {
+                    entry.put("snoozeFollowup", true);
+                }
                 map.put(scheduledMirrorKey(reminderKind, id), entry);
                 prefs.edit().putString(KEY_SCHEDULED_ALARMS, map.toString()).apply();
             } catch (Exception e) {
@@ -358,6 +543,53 @@ public class ReminderReceiver extends BroadcastReceiver {
                         + reminderKind + " id=" + id, e);
             }
         }
+    }
+
+    private static JSONObject readScheduledAlarmCopy(Context context, long taskId) {
+        synchronized (STATE_LOCK) {
+            JSONObject map = readScheduledMapLocked(statePrefs(context));
+            JSONObject entry = map.optJSONObject(scheduledMirrorKey(REMINDER_KIND_TASK, taskId));
+            if (entry == null) return null;
+            try {
+                return new JSONObject(entry.toString());
+            } catch (Exception e) {
+                return null;
+            }
+        }
+    }
+
+    /** Liefert alle aktuell im Android-Spiegel gespeicherten `(reminderKind, id)`-Paare. */
+    public static List<long[]> getScheduledMirrorEntries(Context context) {
+        List<long[]> entries = new ArrayList<>();
+        JSONObject snapshot;
+        synchronized (STATE_LOCK) {
+            snapshot = readScheduledMapLocked(statePrefs(context));
+        }
+        Iterator<String> keys = snapshot.keys();
+        while (keys.hasNext()) {
+            String key = keys.next();
+            JSONObject entry = snapshot.optJSONObject(key);
+            int storedKind = entry != null ? entry.optInt("reminderKind", REMINDER_KIND_TASK) : REMINDER_KIND_TASK;
+            int reminderKind = key.startsWith(EVENT_MIRROR_PREFIX) || storedKind == REMINDER_KIND_EVENT
+                    ? REMINDER_KIND_EVENT
+                    : REMINDER_KIND_TASK;
+            long reminderId = entry != null
+                    ? entry.optLong(reminderKind == REMINDER_KIND_EVENT ? "eventId" : "taskId", -1L)
+                    : -1L;
+            if (reminderId < 0) {
+                try {
+                    String rawId = reminderKind == REMINDER_KIND_EVENT
+                            ? key.substring(EVENT_MIRROR_PREFIX.length())
+                            : key;
+                    reminderId = Long.parseLong(rawId);
+                } catch (Exception ignored) {
+                }
+            }
+            if (reminderId >= 0) {
+                entries.add(new long[]{reminderKind, reminderId});
+            }
+        }
+        return entries;
     }
 
     public static void removeScheduledAlarm(Context context, long taskId) {
@@ -430,6 +662,12 @@ public class ReminderReceiver extends BroadcastReceiver {
             boolean isAlarm = reminderKind == REMINDER_KIND_TASK
                     && entry.optBoolean("isAlarm", false);
             boolean hasWallClock = entry.optBoolean("hasWallClock", false);
+            int recurrence = reminderKind == REMINDER_KIND_TASK
+                    ? entry.optInt("recurrence", RECURRENCE_NONE)
+                    : RECURRENCE_NONE;
+            int recurDays = reminderKind == REMINDER_KIND_TASK
+                    ? entry.optInt("recurDays", 0)
+                    : 0;
 
             long triggerMillis;
             long eventMillis;
@@ -441,23 +679,42 @@ public class ReminderReceiver extends BroadcastReceiver {
                 int hour = entry.optInt("hour", 0);
                 int minute = entry.optInt("minute", 0);
 
-                Calendar cal = Calendar.getInstance();
-                cal.set(Calendar.YEAR, year);
-                cal.set(Calendar.MONTH, month - 1);
-                cal.set(Calendar.DAY_OF_MONTH, day);
-                cal.set(Calendar.HOUR_OF_DAY, hour);
-                cal.set(Calendar.MINUTE, minute);
-                cal.set(Calendar.SECOND, 0);
-                cal.set(Calendar.MILLISECOND, 0);
-
-                eventMillis = cal.getTimeInMillis();
-                if (eventMillis <= now) {
-                    purgedCount++;
-                    continue;
+                if (reminderKind == REMINDER_KIND_TASK && recurrence == RECURRENCE_DAYS && (recurDays & ALL_WEEKDAYS_MASK) != 0) {
+                    int[] aligned = alignDateToRecurDays(year, month, day, recurDays);
+                    if (aligned != null) {
+                        year = aligned[0];
+                        month = aligned[1];
+                        day = aligned[2];
+                    }
                 }
+
+                eventMillis = computeEventMillis(year, month, day, hour, minute);
                 triggerMillis = eventMillis - (leadMinutes * 60_000L);
-                if (triggerMillis <= now) {
-                    triggerMillis = now + 3_000L;
+                if (eventMillis <= now || triggerMillis <= now) {
+                    if (reminderKind == REMINDER_KIND_TASK && recurrence != RECURRENCE_NONE) {
+                        int[] nextDate = advanceRecurringUntilFuture(
+                                year, month, day, hour, minute, leadMinutes,
+                                recurrence, recurDays, now, false
+                        );
+                        if (nextDate == null) {
+                            purgedCount++;
+                            continue;
+                        }
+                        year = nextDate[0];
+                        month = nextDate[1];
+                        day = nextDate[2];
+                        eventMillis = computeEventMillis(year, month, day, hour, minute);
+                        triggerMillis = eventMillis - (leadMinutes * 60_000L);
+                    } else {
+                        purgedCount++;
+                        continue;
+                    }
+                }
+                try {
+                    entry.put("year", year);
+                    entry.put("month", month);
+                    entry.put("day", day);
+                } catch (Exception ignored) {
                 }
             } else {
                 triggerMillis = entry.optLong("triggerMillis", 0L);
@@ -705,29 +962,102 @@ public class ReminderReceiver extends BroadcastReceiver {
         boolean isDe = intent == null || intent.getBooleanExtra(EXTRA_IS_DE, true);
 
         if (ACTION_ALARM_SNOOZE.equals(action)) {
+            JSONObject existing = readScheduledAlarmCopy(context, taskId);
+            boolean hasRecurringFollowup = existing != null
+                    && existing.optInt("recurrence", RECURRENCE_NONE) != RECURRENCE_NONE
+                    && existing.optInt("year", 0) > 0;
+            int followYear = hasRecurringFollowup ? existing.optInt("year", 0) : 0;
+            int followMonth = hasRecurringFollowup ? existing.optInt("month", 1) : 1;
+            int followDay = hasRecurringFollowup ? existing.optInt("day", 1) : 1;
+            int followHour = hasRecurringFollowup ? existing.optInt("hour", 0) : 0;
+            int followMinute = hasRecurringFollowup ? existing.optInt("minute", 0) : 0;
+            int followLead = hasRecurringFollowup ? Math.max(0, existing.optInt("leadMinutes", 0)) : 0;
+            int followRecurrence = hasRecurringFollowup ? existing.optInt("recurrence", RECURRENCE_NONE) : RECURRENCE_NONE;
+            int followRecurDays = hasRecurringFollowup ? existing.optInt("recurDays", 0) : 0;
+
             stopAlarm(context, taskId);
             long triggerMillis = System.currentTimeMillis() + 5 * 60_000L;
-            saveScheduledAlarm(
+            saveScheduledReminder(
                     context,
+                    REMINDER_KIND_TASK,
                     taskId,
                     title,
-                    0, 1, 1, 0, 0,
-                    0,
+                    followYear, followMonth, followDay, followHour, followMinute,
+                    followLead,
                     isDe,
                     true,
                     false,
                     triggerMillis,
-                    triggerMillis
+                    triggerMillis,
+                    followRecurrence,
+                    followRecurDays,
+                    hasRecurringFollowup
             );
             MainActivity.scheduleTrigger(context, triggerMillis, taskId, title, 0, isDe, true);
             Log.i("VaultNotes", "Snoozed persistent alarm for 5 min task=" + taskId);
             return;
         }
 
-        // Trigger fired: clear mirror entry unless snoozed later.
-        removeScheduledAlarm(context, taskId);
-
         boolean isAlarm = intent != null && intent.getBooleanExtra(EXTRA_IS_ALARM, false);
+
+        // Bei wiederkehrenden Aufgaben sofort die nächste zukünftige Instanz nachplanen,
+        // ansonsten den Spiegel-Eintrag entfernen.
+        JSONObject storedBeforeFire = readScheduledAlarmCopy(context, taskId);
+        removeScheduledAlarm(context, taskId);
+        if (storedBeforeFire != null) {
+            int storedRecurrence = storedBeforeFire.optInt("recurrence", RECURRENCE_NONE);
+            int storedRecurDays = storedBeforeFire.optInt("recurDays", 0);
+            boolean storedHasWallClock = storedBeforeFire.optBoolean("hasWallClock", false);
+            boolean isSnoozeFollowup = storedBeforeFire.optBoolean("snoozeFollowup", false);
+            if (storedRecurrence != RECURRENCE_NONE && (storedHasWallClock || isSnoozeFollowup)) {
+                int sYear = storedBeforeFire.optInt("year", 0);
+                int sMonth = storedBeforeFire.optInt("month", 1);
+                int sDay = storedBeforeFire.optInt("day", 1);
+                int sHour = storedBeforeFire.optInt("hour", 0);
+                int sMinute = storedBeforeFire.optInt("minute", 0);
+                int sLead = Math.max(0, storedBeforeFire.optInt("leadMinutes", leadMin));
+                boolean sAlarm = storedBeforeFire.optBoolean("isAlarm", isAlarm);
+                long now = System.currentTimeMillis();
+                int[] nextDate = advanceRecurringUntilFuture(
+                        sYear, sMonth, sDay, sHour, sMinute, sLead,
+                        storedRecurrence, storedRecurDays, now, storedHasWallClock
+                );
+                if (nextDate != null) {
+                    long nextEventMillis = computeEventMillis(nextDate[0], nextDate[1], nextDate[2], sHour, sMinute);
+                    long nextTriggerMillis = nextEventMillis - (sLead * 60_000L);
+                    boolean nextOk = MainActivity.scheduleTrigger(
+                            context,
+                            nextTriggerMillis,
+                            taskId,
+                            title,
+                            sLead,
+                            isDe,
+                            sAlarm
+                    );
+                    if (nextOk) {
+                        saveScheduledAlarm(
+                                context,
+                                taskId,
+                                title,
+                                nextDate[0],
+                                nextDate[1],
+                                nextDate[2],
+                                sHour,
+                                sMinute,
+                                sLead,
+                                isDe,
+                                sAlarm,
+                                true,
+                                nextTriggerMillis,
+                                nextEventMillis,
+                                storedRecurrence,
+                                storedRecurDays
+                        );
+                    }
+                }
+            }
+        }
+
         if (isAlarm) {
             postPersistentAlarm(context, taskId, title, leadMin, isDe);
             return;
@@ -739,16 +1069,18 @@ public class ReminderReceiver extends BroadcastReceiver {
         String body;
         if (isDe) {
             if (leadMin > 0) {
-                header = "Erinnerung · In " + leadMin + " Min.";
-                body = "In " + leadMin + " Min. ist: " + title;
+                String dur = formatLeadDuration(leadMin, true);
+                header = "Erinnerung · In " + dur;
+                body = "In " + dur + " ist: " + title;
             } else {
                 header = "Termin jetzt";
                 body = title;
             }
         } else {
             if (leadMin > 0) {
-                header = "Reminder · In " + leadMin + " min";
-                body = "In " + leadMin + " min: " + title;
+                String dur = formatLeadDuration(leadMin, false);
+                header = "Reminder · In " + dur;
+                body = "In " + dur + ": " + title;
             } else {
                 header = "Due now";
                 body = title;
@@ -790,16 +1122,18 @@ public class ReminderReceiver extends BroadcastReceiver {
         String body;
         if (isDe) {
             if (leadMin > 0) {
-                header = "Termin · In " + leadMin + " Min.";
-                body = "In " + leadMin + " Min.: " + title;
+                String dur = formatLeadDuration(leadMin, true);
+                header = "Termin · In " + dur;
+                body = "In " + dur + ": " + title;
             } else {
                 header = "Termin jetzt";
                 body = title;
             }
         } else {
             if (leadMin > 0) {
-                header = "Appointment · In " + leadMin + " min";
-                body = "In " + leadMin + " min: " + title;
+                String dur = formatLeadDuration(leadMin, false);
+                header = "Appointment · In " + dur;
+                body = "In " + dur + ": " + title;
             } else {
                 header = "Appointment now";
                 body = title;
@@ -840,9 +1174,8 @@ public class ReminderReceiver extends BroadcastReceiver {
         String header = isDe ? "⏰ Wichtiger Alarm" : "⏰ High-Priority Alarm";
         String body;
         if (leadMin > 0) {
-            body = isDe
-                    ? ("In " + leadMin + " Min.: " + title)
-                    : ("In " + leadMin + " min: " + title);
+            String dur = formatLeadDuration(leadMin, isDe);
+            body = "In " + dur + ": " + title;
         } else {
             body = title;
         }
