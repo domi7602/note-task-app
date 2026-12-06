@@ -21,7 +21,24 @@ VaultNotes bündelt persönliche Notizen, To-do-Listen und Termine in einer Andr
 | NDK | Bevorzugt 29.0.14206865 |
 | Standard-ABIs | arm64-v8a und x86_64 |
 
-Repository klonen und in dessen Stammordner wechseln. Unter Windows mit PowerShell:
+Repository klonen und in dessen Stammordner wechseln. Unter Arch/CachyOS:
+
+```bash
+sudo pacman -S --needed jdk17-openjdk android-tools
+cargo install cargo-ndk
+```
+
+`android-tools` liefert `adb`; das Android SDK kommt über Android Studio oder
+das AUR-Paket `android-sdk`.
+
+Unter Linux:
+
+```bash
+./build-android.sh
+./build-android.sh --abi arm64-v8a
+```
+
+Unter Windows mit PowerShell:
 
 ```powershell
 .\build-android.ps1
@@ -30,9 +47,7 @@ Repository klonen und in dessen Stammordner wechseln. Unter Windows mit PowerShe
 
 Der erste Befehl baut beide Standardarchitekturen, der zweite nur ARM64. Die Debug-APK liegt in `app/build/outputs/apk/debug/app-debug.apk`. Mit einem verbundenen Testgerät und ADB lässt sie sich über `adb install -r app/build/outputs/apk/debug/app-debug.apk` installieren.
 
-Unter Linux muss die native Bibliothek zunächst mit cargo-ndk für die gewünschte ABI gebaut und in `app/src/main/jniLibs/<abi>/` abgelegt werden. Anschließend baut `./gradlew assembleDebug` die APK; das vorhandene PowerShell-Skript ist auf Windows ausgelegt.
-
-Für Release-Builds gibt es `-Release`, für Android App Bundles zusätzlich `-Bundle`. Eine eigene Release-Signatur kann über die in `app/build.gradle.kts` definierten VAULTNOTES_KEYSTORE- und KEY-Umgebungsvariablen eingerichtet werden. Keine Schlüssel oder Passwörter ins Repository einchecken.
+Für Release-Builds gibt es `-Release` (PowerShell) bzw. `--release` (bash), für Android App Bundles zusätzlich `-Bundle`/`--bundle`. Eine eigene Release-Signatur kann über die in `app/build.gradle.kts` definierten VAULTNOTES_KEYSTORE- und KEY-Umgebungsvariablen eingerichtet werden. Keine Schlüssel oder Passwörter ins Repository einchecken.
 
 ## Datenschutz und Erinnerungen
 
@@ -47,7 +62,8 @@ Benachrichtigungen, exakte Alarme und gegebenenfalls Vollbild-Erinnerungen benö
 | [rust/ui/](rust/ui/) | Slint-Oberfläche und Theme |
 | [rust/src/](rust/src/) | App-Zustand, Datenbank, Kalender, Tresor und Kryptografie |
 | [app/src/main/](app/src/main/) | Android-Einstiegspunkt, Java-Brücke, Ressourcen und Reminder-Receiver |
-| [build-android.ps1](build-android.ps1) | Native Bibliotheken und Android-Build |
+| [build-android.ps1](build-android.ps1) | Native Bibliotheken und Android-Build (Windows) |
+| [build-android.sh](build-android.sh) | Native Bibliotheken und Android-Build (Linux/macOS) |
 | [AGENTS.md](AGENTS.md) | Entwicklungsregeln und technische Invarianten |
 
 ## Änderungen testen
