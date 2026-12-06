@@ -93,6 +93,8 @@ fi
 export ANDROID_HOME="$SDK_DIR"
 export ANDROID_SDK_ROOT="$SDK_DIR"
 export ANDROID_NDK_HOME="$NDK_DIR"
+# Slint-Android-Backend: android.jar explizit setzen; cargo-ndk nutzt sonst eine nicht installierte API-Stufe.
+export ANDROID_JAR="${ANDROID_JAR:-$ANDROID_HOME/platforms/android-35/android.jar}"
 export ANDROID_JAR
 export PATH="$HOME/.cargo/bin:$PATH"
 
